@@ -1,5 +1,12 @@
 import React from "react";
-import { View, Text, ScrollView, Pressable } from "react-native";
+import {
+  View,
+  Text,
+  FlatList,
+  Pressable,
+  ActivityIndicator,
+  Platform,
+} from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import BarangCard from "./BarangCard";
 import { Barang } from "../types/barang";
@@ -8,6 +15,10 @@ import { styles, colors } from "../styles/styles";
 interface BarangSectionProps {
   judul: string;
   data: Barang[];
+  totalCount?: number;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
   disimpan: string[];
   onToggleSimpan: (id: string) => void;
   onBukaDetail: (id: string) => void;
@@ -17,11 +28,17 @@ interface BarangSectionProps {
 export default function BarangSection({
   judul,
   data,
+  totalCount,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
   disimpan,
   onToggleSimpan,
   onBukaDetail,
   onLihatSemua,
 }: BarangSectionProps) {
+  const displayCount = (totalCount ?? data.length).toLocaleString("id-ID");
+
   return (
     <View style={styles.section}>
       {/* Header section bergaya DoorDash dengan judul tegas & action */}
@@ -33,7 +50,7 @@ export default function BarangSection({
         <View style={styles.sectionTitleRow}>
           <Text style={styles.sectionTitle}>{judul}</Text>
           <View style={styles.sectionCountBadge}>
-            <Text style={styles.sectionCountText}>{data.length}</Text>
+            <Text style={styles.sectionCountText}>{displayCount}</Text>
           </View>
         </View>
 
@@ -47,22 +64,78 @@ export default function BarangSection({
         </View>
       </Pressable>
 
-      <ScrollView
+      {/* FlatList Horizontal Tervirtualisasi (aman hingga 100.000+ baris tanpa OOM) */}
+      <FlatList
         horizontal
+        data={data}
+        keyExtractor={(item) => item.id}
         showsHorizontalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.sectionList}
-      >
-        {data.map((barang) => (
+        initialNumToRender={5}
+        maxToRenderPerBatch={6}
+        windowSize={5}
+        removeClippedSubviews={Platform.OS !== "web"}
+        onEndReached={() => {
+          if (hasMore && !loadingMore && onLoadMore) {
+            onLoadMore();
+          }
+        }}
+        onEndReachedThreshold={0.4}
+        renderItem={({ item }) => (
           <BarangCard
-            key={barang.id}
-            barang={barang}
-            disimpan={disimpan.includes(barang.id)}
-            onPress={() => onBukaDetail(barang.id)}
-            onToggleSimpan={() => onToggleSimpan(barang.id)}
+            barang={item}
+            disimpan={disimpan.includes(item.id)}
+            onPress={() => onBukaDetail(item.id)}
+            onToggleSimpan={() => onToggleSimpan(item.id)}
           />
-        ))}
-      </ScrollView>
+        )}
+        ListFooterComponent={
+          hasMore ? (
+            <View
+              style={{
+                justifyContent: "center",
+                alignItems: "center",
+                paddingHorizontal: 14,
+                height: 210,
+              }}
+            >
+              {loadingMore ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Pressable
+                  onPress={onLoadMore}
+                  style={{
+                    backgroundColor: colors.secondaryTint,
+                    borderWidth: 1,
+                    borderColor: colors.secondaryTintBorder,
+                    paddingHorizontal: 14,
+                    paddingVertical: 10,
+                    borderRadius: 9999,
+                    alignItems: "center",
+                  }}
+                >
+                  <Ionicons
+                    name="arrow-forward-circle-outline"
+                    size={22}
+                    color={colors.primary}
+                  />
+                  <Text
+                    style={{
+                      color: colors.primary,
+                      fontSize: 11,
+                      fontWeight: "800",
+                      marginTop: 4,
+                    }}
+                  >
+                    Muat Lagi
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          ) : undefined
+        }
+      />
     </View>
   );
 }

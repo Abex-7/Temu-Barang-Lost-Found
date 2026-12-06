@@ -29,6 +29,7 @@ export default function LoginScreen() {
 
   const [isRegistering, setIsRegistering] = useState<boolean>(false);
   const [callsign, setCallsign] = useState<string>("");
+  const [role, setRole] = useState<string>("");
   const [email, setEmail] = useState<string>("");
   const [password, setPassword] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
@@ -38,8 +39,9 @@ export default function LoginScreen() {
     setErrorMsg(null);
 
     const cleanEmail = email.trim();
-    const cleanPassword = password;
+    const cleanPassword = password.trim();
     const cleanCallsign = callsign.trim();
+    const cleanRole = role.trim(); // Default role untuk pendaftaran
 
     if (!cleanEmail || !cleanPassword) {
       setErrorMsg("Email dan kata sandi wajib diisi.");
@@ -53,6 +55,11 @@ export default function LoginScreen() {
 
     if (isRegistering && !cleanCallsign) {
       setErrorMsg("Nama / Callsign wajib diisi untuk pendaftaran.");
+      return;
+    }
+
+    if (!cleanCallsign || !cleanRole) {
+      setErrorMsg("Nama role wajib Diisi.");
       return;
     }
 
@@ -78,7 +85,7 @@ export default function LoginScreen() {
             data: {
               callsign: cleanCallsign,
               nama: cleanCallsign,
-              role: "student",
+              role: cleanRole,
             },
           },
         });
@@ -285,7 +292,47 @@ export default function LoginScreen() {
                   />
                 </View>
               </View>
+
             )}
+             <View>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: "700",
+                    color: colors.textPrimary,
+                    marginBottom: 6,
+                  }}
+                >
+                  Role / Peran Pengguna
+                </Text>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    backgroundColor: colors.surfaceSecondary,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    borderRadius: 14,
+                    paddingHorizontal: 14,
+                    height: 48,
+                  }}
+                >
+                  <TextInput
+                    style={{
+                      flex: 1,
+                      fontSize: 14,
+                      color: colors.textPrimary,
+                      fontWeight: "500",
+                    }}
+                    placeholder="Student / Admin / Staff"
+                    placeholderTextColor={colors.textMuted}
+                    value={role}
+                    onChangeText={setRole}
+                    autoCapitalize="words"
+                    editable={!loading}
+                  />
+                </View>
+              </View>
 
             {/* Input Email */}
             <View>

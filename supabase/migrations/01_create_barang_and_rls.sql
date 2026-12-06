@@ -70,10 +70,11 @@ $$ LANGUAGE plpgsql;
 
 GRANT EXECUTE ON FUNCTION public.check_email_exists(TEXT) TO anon, authenticated;
 
--- 6. Tambahkan data sampel awal kampus
-INSERT INTO public.barang (nama, kategori, lokasi, status, gambar, kontak)
-VALUES 
-  ('Kunci Motor Honda Beat', 'Kunci', 'Parkiran Gedung A', 'Dicari', 'https://picsum.photos/seed/kunci/200', 'Satpam Gedung A'),
-  ('Dompet Kulit Coklat', 'Dompet', 'Kantin Kampus 3', 'Ditemukan', 'https://picsum.photos/seed/dompet/200', 'Pos Satpam Utama'),
-  ('Flashdisk Sandisk 64GB', 'Elektronik', 'Lab Informatika 2', 'Ditemukan', 'https://picsum.photos/seed/usb/200', 'Laboran Lab 2'),
-  ('Tas Ransel Navy Eiger', 'Tas', 'Perpustakaan Lt. 2', 'Dicari', 'https://picsum.photos/seed/tas/200', 'Admin Perpus');
+-- 6. Indeks performa untuk mendukung skala 100.000+ data barang (sorting, filter & pencarian)
+CREATE INDEX IF NOT EXISTS idx_barang_created_at ON public.barang (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_barang_status_created_at ON public.barang (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_barang_kategori ON public.barang (kategori);
+CREATE INDEX IF NOT EXISTS idx_barang_user_id ON public.barang (user_id);
+
+-- 7. Tabel dimulai dalam keadaan bersih (kosong).
+-- Untuk mengisi 100.000 data fiktif uji skala, jalankan skrip pada file supabase/seed_100k_barang.sql.

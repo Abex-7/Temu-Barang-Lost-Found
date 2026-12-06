@@ -14,7 +14,7 @@ import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors } from "../styles/styles";
 import { useAuth } from "../context/AuthContext";
-import { muatDaftarBarang } from "../services/barangService";
+import { muatLaporanPengguna, getGambarBarang } from "../services/barangService";
 import { Barang } from "../types/barang";
 
 /**
@@ -44,10 +44,11 @@ export default function Profil() {
     const ambilLaporanSaya = async () => {
       setLoadingLaporan(true);
       try {
-        const semua = await muatDaftarBarang();
         if (user) {
-          const milikSendiri = semua.filter((b) => b.user_id === user.id);
+          const milikSendiri = await muatLaporanPengguna(user.id);
           setLaporanSaya(milikSendiri);
+        } else {
+          setLaporanSaya([]);
         }
       } catch {
         // Abaikan error laporan latar
@@ -509,11 +510,11 @@ export default function Profil() {
                 >
                   <Image
                     source={{
-                      uri:
-                        item.gambar ||
-                        `https://picsum.photos/seed/${encodeURIComponent(
-                          item.nama
-                        )}/100`,
+                      uri: getGambarBarang(
+                        item.gambar,
+                        item.nama,
+                        item.kategori
+                      ),
                     }}
                     style={{
                       width: 52,

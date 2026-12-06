@@ -3,12 +3,14 @@ import { View, Text, Image, Pressable } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { styles, colors } from "../styles/styles";
 import { Barang } from "../types/barang";
+import { getGambarBarang } from "../services/barangService";
 
 interface BarangCardProps {
   barang: Barang;
   disimpan: boolean;
   onPress: () => void;
   onToggleSimpan: () => void;
+  fullWidth?: boolean;
 }
 
 /**
@@ -23,21 +25,20 @@ export default function BarangCard({
   disimpan,
   onPress,
   onToggleSimpan,
+  fullWidth = false,
 }: BarangCardProps) {
   const isDitemukan = barang.status === "Ditemukan";
 
   return (
     <Pressable
-      style={styles.card}
+      style={[styles.card, fullWidth && styles.cardVertical]}
       onPress={onPress}
       android_ripple={{ color: "rgba(88, 24, 37, 0.08)" }}
     >
-      <View style={styles.gambarWrap}>
+      <View style={[styles.gambarWrap, fullWidth && styles.gambarWrapVertical]}>
         <Image
           source={{
-            uri:
-              barang.gambar ||
-              `https://picsum.photos/seed/${encodeURIComponent(barang.nama)}/300/200`,
+            uri: getGambarBarang(barang.gambar, barang.nama, barang.kategori),
           }}
           style={styles.gambar}
         />

@@ -1,65 +1,225 @@
 import { Barang, StatusBarang } from "../types/barang";
-import { ProdukApi, ProdukApiResponse } from "../types/api";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
 import { daftarBarang as fallbackBarang } from "../data/barang";
 
-const DUMMY_API_URL = "https://dummyjson.com/products";
+export interface FilterBarangParams {
+  status?: "Semua" | StatusBarang;
+  keyword?: string;
+  kategori?: string;
+  page?: number;
+  pageSize?: number;
+}
 
-const daftarLokasi = [
-  "Kantin Kampus 3",
-  "Parkiran Gedung A",
-  "Lab Informatika",
-  "Perpustakaan",
-  "Masjid Kampus",
-  "Gedung Rektorat",
-];
+export interface PaginatedBarangResult {
+  data: Barang[];
+  totalCount: number;
+  hasMore: boolean;
+}
 
-function petakanProdukKeBarang(produk: ProdukApi): Barang {
-  const status: StatusBarang = produk.id % 2 === 0 ? "Ditemukan" : "Dicari";
+export interface RingkasanJumlahBarang {
+  dicari: number;
+  ditemukan: number;
+}
+
+function sanitasiKeywordOr(keyword: string): string {
+  // Mencegah karakter khusus PostgREST filter (.or) merusak sintaks query
+  return keyword.trim().replace(/[,()%*]/g, " ").trim();
+}
+
+/**
+ * SELECT (Terpaginasi + Server-Side Filter):
+ * Dirancang untuk menangani 100.000+ baris data di Supabase tanpa terkena limit 1.000 baris
+ * dan tanpa membebani memori perangkat mobile.
+ */
+export async function muatBarangTerpaginasi({
+  status = "Semua",
+  keyword = "",
+  kategori = "Semua",
+  page = 0,
+  pageSize = 15,
+}: FilterBarangParams): Promise<PaginatedBarangResult> {
+  const from = page * pageSize;
+  const to = from + pageSize - 1;
+  const cleanKata = sanitasiKeywordOr(keyword);
+
+  if (isSupabaseConfigured) {
+    let query = supabase
+      .from("barang")
+      .select("*", { count: "exact" });
+
+    if (status && status !== "Semua") {
+      query = query.eq("status", status);
+    }
+
+    if (kategori && kategori !== "Semua") {
+      query = query.ilike("kategori", `%${kategori}%`);
+    }
+
+    if (cleanKata.length > 0) {
+      query = query.or(
+        `nama.ilike.%${cleanKata}%,lokasi.ilike.%${cleanKata}%,kategori.ilike.%${cleanKata}%`
+      );
+    }
+
+    const { data, error, count } = await query
+      .order("created_at", { ascending: false })
+      .range(from, to);
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    const rows = (data as Barang[]) ?? [];
+    const total = count ?? rows.length;
+    return {
+      data: rows,
+      totalCount: total,
+      hasMore: from + rows.length < total,
+    };
+  }
+
+  // Fallback data lokal (jika offline / belum konfigurasi)
+  const kataLower = keyword.trim().toLowerCase();
+  const filtered = fallbackBarang.filter((barang) => {
+    if (status && status !== "Semua" && barang.status !== status) return false;
+    if (
+      kategori !== "Semua" &&
+      !barang.kategori.toLowerCase().includes(kategori.toLowerCase())
+    ) {
+      return false;
+    }
+    if (kataLower.length > 0) {
+      return (
+        barang.nama.toLowerCase().includes(kataLower) ||
+        barang.lokasi.toLowerCase().includes(kataLower) ||
+        barang.kategori.toLowerCase().includes(kataLower)
+      );
+    }
+    return true;
+  });
+
+  const sliced = filtered.slice(from, to + 1);
   return {
-    id: String(produk.id),
-    nama: produk.title,
-    kategori: produk.category,
-    lokasi: daftarLokasi[produk.id % daftarLokasi.length],
-    status,
-    gambar: produk.thumbnail,
+    data: sliced,
+    totalCount: filtered.length,
+    hasMore: from + sliced.length < filtered.length,
   };
 }
 
 /**
- * SELECT: Mengambil daftar barang dari Supabase Cloud (PostgreSQL).
- * Jika Supabase belum diisi credential atau offline, otomatis fallback ke API Modul 3.
+ * Mengambil total jumlah barang Dicari dan Ditemukan secara ringan
+ * menggunakan HEAD count query (tidak mengunduh baris data).
  */
-export async function muatDaftarBarang(): Promise<Barang[]> {
+export async function muatRingkasanJumlahBarang(
+  keyword: string = "",
+  kategori: string = "Semua"
+): Promise<RingkasanJumlahBarang> {
+  const cleanKata = sanitasiKeywordOr(keyword);
+
+  if (isSupabaseConfigured) {
+    const hitungStatus = async (status: StatusBarang): Promise<number> => {
+      let query = supabase
+        .from("barang")
+        .select("*", { count: "exact", head: true })
+        .eq("status", status);
+
+      if (kategori && kategori !== "Semua") {
+        query = query.ilike("kategori", `%${kategori}%`);
+      }
+
+      if (cleanKata.length > 0) {
+        query = query.or(
+          `nama.ilike.%${cleanKata}%,lokasi.ilike.%${cleanKata}%,kategori.ilike.%${cleanKata}%`
+        );
+      }
+
+      const { count, error } = await query;
+      if (error) throw new Error(error.message);
+      return count ?? 0;
+    };
+
+    const [dicari, ditemukan] = await Promise.all([
+      hitungStatus("Dicari"),
+      hitungStatus("Ditemukan"),
+    ]);
+
+    return { dicari, ditemukan };
+  }
+
+  const kataLower = keyword.trim().toLowerCase();
+  const cocok = fallbackBarang.filter((barang) => {
+    if (
+      kategori !== "Semua" &&
+      !barang.kategori.toLowerCase().includes(kategori.toLowerCase())
+    ) {
+      return false;
+    }
+    if (kataLower.length > 0) {
+      return (
+        barang.nama.toLowerCase().includes(kataLower) ||
+        barang.lokasi.toLowerCase().includes(kataLower) ||
+        barang.kategori.toLowerCase().includes(kataLower)
+      );
+    }
+    return true;
+  });
+
+  return {
+    dicari: cocok.filter((b) => b.status === "Dicari").length,
+    ditemukan: cocok.filter((b) => b.status === "Ditemukan").length,
+  };
+}
+
+/**
+ * SELECT (Milik Pengguna): Mengambil laporan milik user tertentu langsung di PostgreSQL
+ * agar tidak mengunduh ratusan ribu data milik orang lain ke perangkat.
+ */
+export async function muatLaporanPengguna(userId: string): Promise<Barang[]> {
+  if (!userId) return [];
+
   if (isSupabaseConfigured) {
     try {
       const { data, error } = await supabase
         .from("barang")
         .select("*")
-        .order("created_at", { ascending: false });
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false })
+        .limit(100);
 
       if (!error && data) {
         return data as Barang[];
       }
     } catch {
-      // Lanjut ke fallback jika koneksi Supabase gagal
+      // Lanjut ke data lokal jika koneksi gagal
     }
   }
 
-  // Fallback API Codelab Modul 3 (DummyJSON)
-  try {
-    const res = await fetch(`${DUMMY_API_URL}?limit=10`);
-    if (res.ok) {
-      const json: ProdukApiResponse = await res.json();
-      if (json.products && json.products.length > 0) {
-        return json.products.map(petakanProdukKeBarang);
+  return fallbackBarang.filter((b) => b.user_id === userId);
+}
+
+/**
+ * SELECT: Mengambil daftar barang dari Supabase Cloud (PostgreSQL) dengan batas aman.
+ * Untuk feed skala besar, gunakan muatBarangTerpaginasi().
+ */
+export async function muatDaftarBarang(limit: number = 50): Promise<Barang[]> {
+  if (isSupabaseConfigured) {
+    try {
+      const { data, error } = await supabase
+        .from("barang")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(limit);
+
+      if (!error && data) {
+        return data as Barang[];
       }
+    } catch {
+      // Lanjut ke data lokal jika koneksi Supabase gagal
     }
-  } catch {
-    // Fallback data lokal jika internet offline
   }
 
-  return fallbackBarang;
+  // Mengembalikan data lokal (kosong di awal jika belum ada input)
+  return fallbackBarang.slice(0, limit);
 }
 
 /**
@@ -78,20 +238,7 @@ export async function muatDetailBarang(id: string): Promise<Barang> {
         return data as Barang;
       }
     } catch {
-      // Lanjut ke fallback
-    }
-  }
-
-  // Fallback API DummyJSON jika ID numerik
-  if (!isNaN(Number(id))) {
-    try {
-      const res = await fetch(`${DUMMY_API_URL}/${id}`);
-      if (res.ok) {
-        const produk: ProdukApi = await res.json();
-        return petakanProdukKeBarang(produk);
-      }
-    } catch {
-      // Abaikan
+      // Lanjut ke fallback data lokal
     }
   }
 
@@ -100,6 +247,137 @@ export async function muatDetailBarang(id: string): Promise<Barang> {
   if (item) return item;
 
   throw new Error(`Barang dengan id "${id}" tidak ditemukan.`);
+}
+
+/**
+ * Peta gambar resolusi tinggi Unsplash yang relevan dengan jenis barang kampus.
+ * Digunakan jika gambar tidak diisi atau jika gambar adalah placeholder lama.
+ */
+export function getDefaultGambarBarang(
+  nama: string = "",
+  kategori: string = ""
+): string {
+  const query = `${nama} ${kategori}`.toLowerCase();
+
+  if (query.includes("kunci") || query.includes("key")) {
+    return "https://images.unsplash.com/photo-1582139329536-e7284fece509?auto=format&fit=crop&w=800&q=80"; // Kunci Motor & Gantungan
+  }
+  if (
+    query.includes("dompet") ||
+    query.includes("wallet") ||
+    query.includes("uang")
+  ) {
+    return "https://images.unsplash.com/photo-1627123424574-724758594e93?auto=format&fit=crop&w=800&q=80"; // Dompet Kulit
+  }
+  if (
+    query.includes("flashdisk") ||
+    query.includes("usb") ||
+    query.includes("flasdisk") ||
+    query.includes("drive")
+  ) {
+    return "https://images.unsplash.com/photo-1597872200969-2b65d56bd16b?auto=format&fit=crop&w=800&q=80"; // Flashdisk / USB
+  }
+  if (
+    query.includes("tas") ||
+    query.includes("ransel") ||
+    query.includes("backpack") ||
+    query.includes("bag")
+  ) {
+    return "https://images.unsplash.com/photo-1553062407-98eeb64c6a62?auto=format&fit=crop&w=800&q=80"; // Tas Ransel
+  }
+  if (
+    query.includes("ktm") ||
+    query.includes("kartu") ||
+    query.includes("dokumen") ||
+    query.includes("ktp") ||
+    query.includes("sim") ||
+    query.includes("surat") ||
+    query.includes("buku")
+  ) {
+    return "https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&w=800&q=80"; // Kartu / Dokumen / KTM
+  }
+  if (query.includes("helm") || query.includes("helmet")) {
+    return "https://images.unsplash.com/photo-1558981403-c5f9899a28bc?auto=format&fit=crop&w=800&q=80"; // Helm Motor
+  }
+  if (
+    query.includes("botol") ||
+    query.includes("tumbler") ||
+    query.includes("minum") ||
+    query.includes("thermos")
+  ) {
+    return "https://images.unsplash.com/photo-1602143407151-7111542de6e8?auto=format&fit=crop&w=800&q=80"; // Botol Minum / Tumbler
+  }
+  if (
+    query.includes("earphone") ||
+    query.includes("tws") ||
+    query.includes("headphone") ||
+    query.includes("headset") ||
+    query.includes("airpod")
+  ) {
+    return "https://images.unsplash.com/photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=800&q=80"; // Earphone / TWS
+  }
+  if (
+    query.includes("jaket") ||
+    query.includes("hoodie") ||
+    query.includes("baju") ||
+    query.includes("sweater") ||
+    query.includes("pakaian")
+  ) {
+    return "https://images.unsplash.com/photo-1556905055-8f358a7a47b2?auto=format&fit=crop&w=800&q=80"; // Jaket / Hoodie
+  }
+  if (
+    query.includes("jam") ||
+    query.includes("watch") ||
+    query.includes("arloji")
+  ) {
+    return "https://images.unsplash.com/photo-1524805444758-089113d48a6d?auto=format&fit=crop&w=800&q=80"; // Jam Tangan
+  }
+  if (query.includes("kacamata") || query.includes("glasses")) {
+    return "https://images.unsplash.com/photo-1572635196237-14b3f281503f?auto=format&fit=crop&w=800&q=80"; // Kacamata
+  }
+  if (
+    query.includes("laptop") ||
+    query.includes("notebook") ||
+    query.includes("macbook")
+  ) {
+    return "https://images.unsplash.com/photo-1496181133206-80ce9b88a853?auto=format&fit=crop&w=800&q=80"; // Laptop
+  }
+  if (
+    query.includes("hp") ||
+    query.includes("handphone") ||
+    query.includes("smartphone") ||
+    query.includes("iphone") ||
+    query.includes("android")
+  ) {
+    return "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=800&q=80"; // HP / Smartphone
+  }
+  if (query.includes("payung") || query.includes("umbrella")) {
+    return "https://images.unsplash.com/photo-1534447677768-be436bb09401?auto=format&fit=crop&w=800&q=80"; // Payung
+  }
+
+  // Fallback barang umum
+  return "https://images.unsplash.com/photo-1584438784894-089d6a62b8fa?auto=format&fit=crop&w=800&q=80";
+}
+
+/**
+ * Mendapatkan URL gambar yang valid dan sesuai untuk barang:
+ * Jika gambar dari database adalah placeholder generik (picsum), typo, atau kosong,
+ * fungsi ini mengembalikan gambar Unsplash yang tepat sesuai nama/kategori barang.
+ */
+export function getGambarBarang(
+  gambar?: string | null,
+  nama: string = "",
+  kategori: string = ""
+): string {
+  if (
+    gambar &&
+    gambar.trim() !== "" &&
+    !gambar.includes("picsum.photos") &&
+    !gambar.startsWith("hhttps://")
+  ) {
+    return gambar.trim();
+  }
+  return getDefaultGambarBarang(nama, kategori);
 }
 
 /**
@@ -121,20 +399,34 @@ export async function tambahBarangBaru(dataBarang: {
     user_id: user?.id,
     gambar:
       dataBarang.gambar?.trim() ||
-      `https://picsum.photos/seed/${encodeURIComponent(dataBarang.nama)}/200`,
+      getDefaultGambarBarang(dataBarang.nama, dataBarang.kategori),
   };
 
-  const { data, error } = await supabase
-    .from("barang")
-    .insert([payload])
-    .select()
-    .single();
+  if (isSupabaseConfigured) {
+    const { data, error } = await supabase
+      .from("barang")
+      .insert([payload])
+      .select()
+      .single();
 
-  if (error) {
-    throw new Error(error.message);
+    if (!error && data) {
+      // Sinkronkan juga ke fallback lokal
+      fallbackBarang.unshift(data as Barang);
+      return data as Barang;
+    }
+
+    if (error) {
+      throw new Error(error.message);
+    }
   }
 
-  return data as Barang;
+  // Simpan ke data lokal sebagai fallback jika offline
+  const itemBaru: Barang = {
+    ...payload,
+    id: String(Date.now()),
+  };
+  fallbackBarang.unshift(itemBaru);
+  return itemBaru;
 }
 
 /**
@@ -144,27 +436,49 @@ export async function perbaruiBarang(
   id: string,
   pembaruan: Partial<Barang>
 ): Promise<Barang> {
-  const { data, error } = await supabase
-    .from("barang")
-    .update(pembaruan)
-    .eq("id", id)
-    .select()
-    .single();
+  if (isSupabaseConfigured) {
+    const { data, error } = await supabase
+      .from("barang")
+      .update(pembaruan)
+      .eq("id", id)
+      .select()
+      .single();
 
-  if (error) {
-    throw new Error(error.message);
+    if (!error && data) {
+      const idx = fallbackBarang.findIndex((b) => b.id === id);
+      if (idx !== -1) {
+        fallbackBarang[idx] = data as Barang;
+      }
+      return data as Barang;
+    }
+
+    if (error) {
+      throw new Error(error.message);
+    }
   }
 
-  return data as Barang;
+  const idx = fallbackBarang.findIndex((b) => b.id === id);
+  if (idx !== -1) {
+    fallbackBarang[idx] = { ...fallbackBarang[idx], ...pembaruan };
+    return fallbackBarang[idx];
+  }
+
+  throw new Error(`Barang dengan id "${id}" tidak ditemukan.`);
 }
 
 /**
  * DELETE: Menghapus data barang (hanya pemilik yang diizinkan oleh RLS).
  */
 export async function hapusBarang(id: string): Promise<void> {
-  const { error } = await supabase.from("barang").delete().eq("id", id);
+  if (isSupabaseConfigured) {
+    const { error } = await supabase.from("barang").delete().eq("id", id);
+    if (error) {
+      throw new Error(error.message);
+    }
+  }
 
-  if (error) {
-    throw new Error(error.message);
+  const idx = fallbackBarang.findIndex((b) => b.id === id);
+  if (idx !== -1) {
+    fallbackBarang.splice(idx, 1);
   }
 }

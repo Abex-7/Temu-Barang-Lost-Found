@@ -3,18 +3,25 @@ import {
   View,
   Text,
   ScrollView,
+  FlatList,
   Pressable,
   RefreshControl,
+  ActivityIndicator,
+  useWindowDimensions,
+  Platform,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import SearchBar from "../components/SearchBar";
-import BarangSection from "../components/BarangSection";
+import BarangCard from "../components/BarangCard";
 import Loading from "../components/Loading";
 import ErrorMessage from "../components/ErrorMessage";
 import Logo from "../components/Logo";
-import { muatDaftarBarang } from "../services/barangService";
+import {
+  muatBarangTerpaginasi,
+  muatRingkasanJumlahBarang,
+} from "../services/barangService";
 import { Barang, StatusBarang } from "../types/barang";
 import { styles, colors } from "../styles/styles";
 
@@ -33,78 +40,120 @@ const KATEGORI_LIST = [
   { id: "Lainnya", label: "Lainnya", icon: "cube-outline" },
 ];
 
+const PAGE_SIZE = 18;
+
 export default function Index() {
   const router = useRouter();
+  const { width } = useWindowDimensions();
 
-  // STATE data dari Supabase / fallback API
-  const [semua, setSemua] = useState<Barang[]>([]);
+  // Grid responsif: 1 kolom di HP, 2 kolom di tablet, 3 kolom di desktop web
+  const numColumns = width >= 1100 ? 3 : width >= 640 ? 2 : 1;
+
+  // STATE data feed vertikal terpaginasi (mendukung 100.000+ data dengan lancar)
+  const [items, setItems] = useState<Barang[]>([]);
+  const [totalTabCount, setTotalTabCount] = useState<number>(0);
+  const [totalDitemukan, setTotalDitemukan] = useState<number>(0);
+  const [totalDicari, setTotalDicari] = useState<number>(0);
+  const [page, setPage] = useState<number>(0);
+  const [hasMore, setHasMore] = useState<boolean>(false);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // STATE filter tampilan
+  // STATE filter tampilan + debounce search
   const [keyword, setKeyword] = useState<string>("");
+  const [debouncedKeyword, setDebouncedKeyword] = useState<string>("");
   const [tab, setTab] = useState<Tab>("Semua");
   const [kategoriTerpilih, setKategoriTerpilih] = useState<string>("Semua");
-  const [hasil, setHasil] = useState<Barang[]>([]);
   const [disimpan, setDisimpan] = useState<string[]>([]);
 
-  // Ambil data dari database cloud Supabase
-  const muat = async () => {
-    setLoading(true);
-    setError(null);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedKeyword(keyword);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [keyword]);
+
+  const ambilHalamanAwal = useCallback(
+    async (isRefresh: boolean = false) => {
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
+
+      try {
+        const [ringkasan, resFeed] = await Promise.all([
+          muatRingkasanJumlahBarang(debouncedKeyword, kategoriTerpilih),
+          muatBarangTerpaginasi({
+            status: tab,
+            keyword: debouncedKeyword,
+            kategori: kategoriTerpilih,
+            page: 0,
+            pageSize: PAGE_SIZE,
+          }),
+        ]);
+
+        setTotalDitemukan(ringkasan.ditemukan);
+        setTotalDicari(ringkasan.dicari);
+
+        setItems(resFeed.data);
+        setTotalTabCount(resFeed.totalCount);
+        setPage(0);
+        setHasMore(resFeed.hasMore);
+      } catch (e) {
+        if (!isRefresh) {
+          setError(
+            e instanceof Error
+              ? e.message
+              : "Terjadi kesalahan saat memuat data"
+          );
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [debouncedKeyword, kategoriTerpilih, tab]
+  );
+
+  useEffect(() => {
+    ambilHalamanAwal(false);
+  }, [ambilHalamanAwal]);
+
+  const muat = () => ambilHalamanAwal(false);
+  const handleRefresh = useCallback(() => {
+    ambilHalamanAwal(true);
+  }, [ambilHalamanAwal]);
+
+  const muatLebihBanyak = async () => {
+    if (loadingMore || !hasMore || loading) return;
+    setLoadingMore(true);
     try {
-      const data = await muatDaftarBarang();
-      setSemua(data);
-    } catch (e) {
-      setError(
-        e instanceof Error ? e.message : "Terjadi kesalahan saat memuat data"
-      );
+      const nextPage = page + 1;
+      const res = await muatBarangTerpaginasi({
+        status: tab,
+        keyword: debouncedKeyword,
+        kategori: kategoriTerpilih,
+        page: nextPage,
+        pageSize: PAGE_SIZE,
+      });
+      setItems((prev) => {
+        const ids = new Set(prev.map((item) => item.id));
+        const unik = res.data.filter((item) => !ids.has(item.id));
+        return [...prev, ...unik];
+      });
+      setPage(nextPage);
+      setHasMore(res.hasMore);
+    } catch {
+      // Abaikan error load more latar
     } finally {
-      setLoading(false);
+      setLoadingMore(false);
     }
   };
-
-  // Pull-to-refresh
-  const handleRefresh = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      const data = await muatDaftarBarang();
-      setSemua(data);
-    } catch {
-      // Abaikan error saat refresh latar
-    } finally {
-      setRefreshing(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    muat();
-  }, []);
-
-  // Filter reaktif: Keyword + Tab Status + Kategori Chip Carousel
-  useEffect(() => {
-    const kata = keyword.trim().toLowerCase();
-    let filtered = semua.filter((barang) => {
-      const matchKeyword =
-        barang.nama.toLowerCase().includes(kata) ||
-        barang.lokasi.toLowerCase().includes(kata) ||
-        barang.kategori.toLowerCase().includes(kata);
-      return matchKeyword;
-    });
-
-    if (tab !== "Semua") {
-      filtered = filtered.filter((barang) => barang.status === tab);
-    }
-
-    if (kategoriTerpilih !== "Semua") {
-      filtered = filtered.filter((barang) =>
-        barang.kategori.toLowerCase().includes(kategoriTerpilih.toLowerCase())
-      );
-    }
-
-    setHasil(filtered);
-  }, [semua, keyword, tab, kategoriTerpilih]);
 
   const bukaDetail = (id: string) => {
     router.push({ pathname: "/barang/[id]", params: { id } });
@@ -122,8 +171,12 @@ export default function Index() {
     router.push("/barang/tambah");
   };
 
-  const ditemukan = hasil.filter((barang) => barang.status === "Ditemukan");
-  const dicari = hasil.filter((barang) => barang.status === "Dicari");
+  const judulSection =
+    tab === "Ditemukan"
+      ? "Ditemukan di sekitar kampus"
+      : tab === "Dicari"
+      ? "Sedang dicari pemiliknya"
+      : "Laporan Terbaru Kampus";
 
   return (
     <SafeAreaView style={styles.screen} edges={["top"]}>
@@ -220,7 +273,7 @@ export default function Index() {
           <Text
             style={[styles.tabLabel, tab === "Dicari" && styles.tabLabelAktif]}
           >
-            Dicari ({semua.filter((b) => b.status === "Dicari").length})
+            Dicari ({totalDicari.toLocaleString("id-ID")})
           </Text>
         </Pressable>
 
@@ -232,71 +285,156 @@ export default function Index() {
           <Text
             style={[styles.tabLabel, tab === "Ditemukan" && styles.tabLabelAktif]}
           >
-            Ditemukan ({semua.filter((b) => b.status === "Ditemukan").length})
+            Ditemukan ({totalDitemukan.toLocaleString("id-ID")})
           </Text>
         </Pressable>
       </View>
 
-      {/* 5. Main Feed Area dengan Pull to Refresh */}
-      <ScrollView
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={handleRefresh}
-            colors={[colors.primary]}
-            tintColor={colors.primary}
-          />
-        }
-      >
-        {loading ? (
+      {/* 5. Main Vertical Feed Area (Scroll ke Bawah + Grid Responsif + Infinite Scroll) */}
+      {loading ? (
+        <View style={{ flex: 1 }}>
           <Loading pesan="Mengambil data barang kampus..." />
-        ) : error ? (
+        </View>
+      ) : error ? (
+        <View style={{ flex: 1 }}>
           <ErrorMessage pesan={error} onUlangi={muat} />
-        ) : (
-          <>
-            {hasil.length === 0 && (
-              <View style={styles.emptyContainer}>
-                <View style={styles.emptyIconWrap}>
-                  <Ionicons name="search" size={26} color={colors.primary} />
+        </View>
+      ) : (
+        <FlatList
+          key={`feed-cols-${numColumns}`}
+          data={items}
+          keyExtractor={(item) => item.id}
+          numColumns={numColumns}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingHorizontal: numColumns > 1 ? 10 : 16 },
+          ]}
+          columnWrapperStyle={
+            numColumns > 1 ? { justifyContent: "flex-start" } : undefined
+          }
+          initialNumToRender={8}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews={Platform.OS !== "web"}
+          onEndReached={muatLebihBanyak}
+          onEndReachedThreshold={0.4}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              colors={[colors.primary]}
+              tintColor={colors.primary}
+            />
+          }
+          ListHeaderComponent={
+            items.length > 0 ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  marginTop: 14,
+                  marginBottom: 12,
+                  paddingHorizontal: numColumns > 1 ? 6 : 2,
+                }}
+              >
+                <View style={styles.sectionTitleRow}>
+                  <Text style={styles.sectionTitle}>{judulSection}</Text>
+                  <View style={styles.sectionCountBadge}>
+                    <Text style={styles.sectionCountText}>
+                      {totalTabCount.toLocaleString("id-ID")}
+                    </Text>
+                  </View>
                 </View>
-                <Text style={styles.emptyTitle}>Barang Tidak Ditemukan</Text>
-                <Text style={styles.emptySubtitle}>
-                  {keyword.trim().length > 0
-                    ? `Tidak ada barang yang cocok dengan "${keyword}". Coba kata kunci lain.`
-                    : kategoriTerpilih !== "Semua"
-                    ? `Belum ada barang di kategori "${kategoriTerpilih}".`
-                    : "Belum ada laporan barang yang sesuai."}
+
+                <Text
+                  style={{
+                    fontSize: 12,
+                    color: colors.textSecondary,
+                    fontWeight: "600",
+                  }}
+                >
+                  Menampilkan {items.length.toLocaleString("id-ID")}
                 </Text>
               </View>
-            )}
-
-            {ditemukan.length > 0 && (
-              <BarangSection
-                judul="Ditemukan di sekitar kampus"
-                data={ditemukan}
-                disimpan={disimpan}
-                onToggleSimpan={toggleSimpan}
-                onBukaDetail={bukaDetail}
-                onLihatSemua={() => setTab("Ditemukan")}
+            ) : undefined
+          }
+          renderItem={({ item }) => (
+            <View
+              style={{
+                flex: 1 / numColumns,
+                maxWidth: `${100 / numColumns}%`,
+                paddingHorizontal: numColumns > 1 ? 6 : 0,
+                marginBottom: 14,
+              }}
+            >
+              <BarangCard
+                barang={item}
+                fullWidth
+                disimpan={disimpan.includes(item.id)}
+                onPress={() => bukaDetail(item.id)}
+                onToggleSimpan={() => toggleSimpan(item.id)}
               />
-            )}
-
-            {dicari.length > 0 && (
-              <BarangSection
-                judul="Sedang dicari pemiliknya"
-                data={dicari}
-                disimpan={disimpan}
-                onToggleSimpan={toggleSimpan}
-                onBukaDetail={bukaDetail}
-                onLihatSemua={() => setTab("Dicari")}
-              />
-            )}
-          </>
-        )}
-      </ScrollView>
+            </View>
+          )}
+          ListEmptyComponent={
+            <View style={styles.emptyContainer}>
+              <View style={styles.emptyIconWrap}>
+                <Ionicons name="search" size={26} color={colors.primary} />
+              </View>
+              <Text style={styles.emptyTitle}>Barang Tidak Ditemukan</Text>
+              <Text style={styles.emptySubtitle}>
+                {keyword.trim().length > 0
+                  ? `Tidak ada barang yang cocok dengan "${keyword}". Coba kata kunci lain.`
+                  : kategoriTerpilih !== "Semua"
+                  ? `Belum ada barang di kategori "${kategoriTerpilih}".`
+                  : "Belum ada laporan barang yang sesuai."}
+              </Text>
+            </View>
+          }
+          ListFooterComponent={
+            hasMore ? (
+              <View style={{ paddingVertical: 14, alignItems: "center" }}>
+                {loadingMore ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                  <Pressable
+                    onPress={muatLebihBanyak}
+                    style={{
+                      backgroundColor: colors.secondaryTint,
+                      borderWidth: 1,
+                      borderColor: colors.secondaryTintBorder,
+                      paddingHorizontal: 20,
+                      paddingVertical: 10,
+                      borderRadius: 9999,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <Ionicons
+                      name="chevron-down-circle-outline"
+                      size={18}
+                      color={colors.primary}
+                    />
+                    <Text
+                      style={{
+                        color: colors.primary,
+                        fontSize: 13,
+                        fontWeight: "700",
+                      }}
+                    >
+                      Muat Lebih Banyak
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            ) : undefined
+          }
+        />
+      )}
 
       {/* 6. DoorDash Bottom Dock: Floating CTA Pill Button + Bottom Tab Bar */}
       <View style={styles.bottomNavWrapper}>

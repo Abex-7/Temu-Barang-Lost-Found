@@ -18,6 +18,7 @@ import {
   muatDetailBarang,
   perbaruiBarang,
   hapusBarang,
+  getGambarBarang,
 } from "../../services/barangService";
 import { Barang } from "../../types/barang";
 import { useAuth } from "../../context/AuthContext";
@@ -175,9 +176,11 @@ export default function DetailBarang() {
         <View style={styles.detailHeroContainer}>
           <Image
             source={{
-              uri:
-                barang.gambar ||
-                `https://picsum.photos/seed/${encodeURIComponent(barang.nama)}/400/300`,
+              uri: getGambarBarang(
+                barang.gambar,
+                barang.nama,
+                barang.kategori
+              ),
             }}
             style={styles.detailGambar}
           />

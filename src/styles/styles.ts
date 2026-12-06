@@ -353,6 +353,13 @@ export const styles = StyleSheet.create({
     position: "relative",
     overflow: "hidden",
   },
+  cardVertical: {
+    width: "100%",
+    marginRight: 0,
+  },
+  gambarWrapVertical: {
+    height: 175,
+  },
   gambar: {
     width: "100%",
     height: "100%",

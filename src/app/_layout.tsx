@@ -77,6 +77,13 @@ function RouteGuardLayout() {
           headerShown: false,
         }}
       />
+      <Stack.Screen
+        name="lokasi"
+        options={{
+          title: "Lokasi GPS",
+          headerShown: false,
+        }}
+      />
     </Stack>
   );
 }

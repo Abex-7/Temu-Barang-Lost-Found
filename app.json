@@ -47,6 +47,12 @@
           "photosPermission": "Izinkan Temu Barang mengakses galeri foto untuk memilih gambar barang.",
           "cameraPermission": "Izinkan Temu Barang mengakses kamera untuk mengambil foto barang."
         }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Izinkan Temu Barang mengakses lokasi GPS untuk melihat koordinat titik penemuan atau kehilangan barang."
+        }
       ]
     ],
     "experiments": {

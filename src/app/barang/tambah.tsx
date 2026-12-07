@@ -533,16 +533,43 @@ export default function TambahBarangScreen() {
               marginBottom: 14,
             }}
           >
-            <Text
+            <View
               style={{
-                fontSize: 14,
-                fontWeight: "800",
-                color: colors.textPrimary,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
                 marginBottom: 12,
               }}
             >
-              Lokasi Kampus
-            </Text>
+              <Text
+                style={{
+                  fontSize: 14,
+                  fontWeight: "800",
+                  color: colors.textPrimary,
+                }}
+              >
+                Lokasi Kampus
+              </Text>
+              <Pressable
+                onPress={() => router.push("/lokasi" as any)}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  backgroundColor: colors.secondaryTint,
+                  borderWidth: 1,
+                  borderColor: colors.secondaryTintBorder,
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  borderRadius: 9999,
+                }}
+              >
+                <Ionicons name="navigate-outline" size={13} color={colors.primary} />
+                <Text style={{ fontSize: 11, fontWeight: "700", color: colors.primary }}>
+                  Cek GPS
+                </Text>
+              </Pressable>
+            </View>
 
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <View style={{ flexDirection: "row", gap: 8, marginBottom: 8 }}>

@@ -680,6 +680,53 @@ export default function Profil() {
               borderBottomColor: colors.borderLight,
               justifyContent: "space-between",
             }}
+            onPress={() => router.push("/lokasi" as any)}
+            android_ripple={{ color: "rgba(88, 24, 37, 0.05)" }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+              <View
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 12,
+                  backgroundColor: colors.secondaryTint,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Ionicons
+                  name="location-outline"
+                  size={18}
+                  color={colors.primary}
+                />
+              </View>
+              <Text
+                style={{
+                  fontSize: 14,
+                  fontWeight: "700",
+                  color: colors.textPrimary,
+                }}
+              >
+                Cek Lokasi / GPS Kampus
+              </Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={16}
+              color={colors.textSecondary}
+            />
+          </Pressable>
+
+          <Pressable
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              paddingHorizontal: 16,
+              paddingVertical: 14,
+              borderBottomWidth: 1,
+              borderBottomColor: colors.borderLight,
+              justifyContent: "space-between",
+            }}
             onPress={() => {
               Alert.alert(
                 "Keamanan Hardware Keystore",

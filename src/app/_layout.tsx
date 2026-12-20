@@ -2,30 +2,39 @@ import React, { useEffect } from "react";
 import { View, ActivityIndicator } from "react-native";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { AuthProvider, useAuth } from "../context/AuthContext";
+import { NotificationProvider } from "../context/NotificationContext";
 import { colors } from "../styles/styles";
 
 function RouteGuardLayout() {
-  const { user, loading, isConfigured } = useAuth();
+  const { user, isAdmin, loading, isConfigured } = useAuth();
   const segments = useSegments();
   const router = useRouter();
 
   useEffect(() => {
     if (loading) return;
 
-    // Codelab 4.2: Navigation Guards & Segmen Rute
+    // Navigation Guards & Segmen Rute + Proteksi Role Admin/User
     const segs = segments as string[];
     const inAuthGroup = segs.includes("(auth)") || segs.includes("login");
+    const inAdminGroup = segs[0] === "admin";
 
     if (isConfigured) {
       if (!user && !inAuthGroup) {
         // Tamu yang belum login diarahkan ke /login
         router.replace("/login" as any);
       } else if (user && inAuthGroup) {
-        // User yang sudah login diarahkan ke halaman utama
+        // Setelah login, arahkan sesuai role terverifikasi dari backend
+        if (isAdmin) {
+          router.replace("/admin" as any);
+        } else {
+          router.replace("/");
+        }
+      } else if (user && !isAdmin && inAdminGroup) {
+        // Proteksi ketat: User biasa TIDAK BOLEH mengakses halaman Admin
         router.replace("/");
       }
     }
-  }, [user, loading, segments, isConfigured]);
+  }, [user, isAdmin, loading, segments, isConfigured, router]);
 
   if (loading) {
     return (
@@ -48,6 +57,13 @@ function RouteGuardLayout() {
         name="index"
         options={{
           title: "Temu Barang",
+          headerShown: false,
+        }}
+      />
+      <Stack.Screen
+        name="admin/index"
+        options={{
+          title: "Dashboard Admin",
           headerShown: false,
         }}
       />
@@ -77,6 +93,20 @@ function RouteGuardLayout() {
           headerShown: false,
         }}
       />
+      <Stack.Screen
+        name="lokasi"
+        options={{
+          title: "Lokasi GPS",
+          headerShown: false,
+        }}
+      />
+      <Stack.Screen
+        name="notifikasi"
+        options={{
+          title: "Pusat Notifikasi",
+          headerShown: false,
+        }}
+      />
     </Stack>
   );
 }
@@ -84,7 +114,9 @@ function RouteGuardLayout() {
 export default function RootLayout() {
   return (
     <AuthProvider>
-      <RouteGuardLayout />
+      <NotificationProvider>
+        <RouteGuardLayout />
+      </NotificationProvider>
     </AuthProvider>
   );
 }

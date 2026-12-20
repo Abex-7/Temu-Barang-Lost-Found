@@ -19,6 +19,10 @@ import { Ionicons } from "@expo/vector-icons";
 import { CameraView, CameraType, useCameraPermissions } from "expo-camera";
 import * as ImagePicker from "expo-image-picker";
 import { tambahBarangBaru } from "../../services/barangService";
+import {
+  kirimKonfirmasiLaporanUser,
+  picuPushLaporanBaruKeAdmin,
+} from "../../services/notificationService";
 import { StatusBarang } from "../../types/barang";
 import { colors } from "../../styles/styles";
 
@@ -280,7 +284,7 @@ export default function TambahBarangScreen() {
     setLoading(true);
 
     try {
-      await tambahBarangBaru({
+      const laporanBaru = await tambahBarangBaru({
         nama: cleanNama,
         kategori,
         lokasi,
@@ -289,9 +293,15 @@ export default function TambahBarangScreen() {
         kontak: kontak.trim() || undefined,
       });
 
+      // Setelah tersimpan di Supabase:
+      // 1. Tampilkan notifikasi konfirmasi lokal untuk User
+      await kirimKonfirmasiLaporanUser(laporanBaru);
+      // 2. Picu Remote Push Notification ke Admin melalui Supabase Edge Function
+      picuPushLaporanBaruKeAdmin(laporanBaru.id).catch(() => {});
+
       Alert.alert(
         "Berhasil 🎉",
-        "Laporan barang berhasil disimpan ke database cloud Supabase.",
+        "Laporan barang berhasil disimpan ke Supabase dan sedang menunggu pemeriksaan Admin.",
         [
           {
             text: "OK",
@@ -533,16 +543,43 @@ export default function TambahBarangScreen() {
               marginBottom: 14,
             }}
           >
-            <Text
+            <View
               style={{
-                fontSize: 14,
-                fontWeight: "800",
-                color: colors.textPrimary,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
                 marginBottom: 12,
               }}
             >
-              Lokasi Kampus
-            </Text>
+              <Text
+                style={{
+                  fontSize: 14,
+                  fontWeight: "800",
+                  color: colors.textPrimary,
+                }}
+              >
+                Lokasi Kampus
+              </Text>
+              <Pressable
+                onPress={() => router.push("/lokasi" as any)}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  backgroundColor: colors.secondaryTint,
+                  borderWidth: 1,
+                  borderColor: colors.secondaryTintBorder,
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  borderRadius: 9999,
+                }}
+              >
+                <Ionicons name="navigate-outline" size={13} color={colors.primary} />
+                <Text style={{ fontSize: 11, fontWeight: "700", color: colors.primary }}>
+                  Cek GPS
+                </Text>
+              </Pressable>
+            </View>
 
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <View style={{ flexDirection: "row", gap: 8, marginBottom: 8 }}>

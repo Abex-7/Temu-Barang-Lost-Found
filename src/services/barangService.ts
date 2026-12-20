@@ -1,4 +1,4 @@
-import { Barang, StatusBarang } from "../types/barang";
+import { Barang, StatusBarang, StatusVerifikasi } from "../types/barang";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
 import { daftarBarang as fallbackBarang } from "../data/barang";
 
@@ -380,9 +380,73 @@ export function getGambarBarang(
   return getDefaultGambarBarang(nama, kategori);
 }
 
+export const STORAGE_BUCKET_BARANG = "barang-images";
+
+/**
+ * Mengunggah foto lokal (file://, content://, ph://) dari kamera/galeri
+ * ke Supabase Storage public bucket agar menghasilkan URL HTTPS yang dapat diakses
+ * dari perangkat lain maupun browser.
+ */
+export async function uploadGambarBarang(
+  uri: string,
+  userId?: string
+): Promise<string> {
+  const trimmed = uri.trim();
+  if (!trimmed) return "";
+
+  // Jika sudah berupa URL publik (http/https), langsung kembalikan tanpa upload ulang
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    return trimmed;
+  }
+
+  if (!isSupabaseConfigured) {
+    return trimmed;
+  }
+
+  const response = await fetch(trimmed);
+  if (!response.ok) {
+    throw new Error("Gagal membaca file foto lokal untuk diunggah.");
+  }
+
+  const arrayBuffer = await response.arrayBuffer();
+  const lower = trimmed.toLowerCase();
+  const ext = lower.includes(".png")
+    ? "png"
+    : lower.includes(".webp")
+    ? "webp"
+    : "jpg";
+  const contentType =
+    ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+
+  const folder = userId || "anonymous";
+  const fileName = `${folder}/${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2, 8)}.${ext}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from(STORAGE_BUCKET_BARANG)
+    .upload(fileName, arrayBuffer, {
+      contentType,
+      upsert: false,
+    });
+
+  if (uploadError) {
+    throw new Error(
+      `Gagal mengunggah foto ke Supabase Storage (${uploadError.message}). Pastikan migrasi 03_storage_and_public_image_urls.sql sudah dijalankan.`
+    );
+  }
+
+  const { data: publicUrlData } = supabase.storage
+    .from(STORAGE_BUCKET_BARANG)
+    .getPublicUrl(fileName);
+
+  return publicUrlData.publicUrl;
+}
+
 /**
  * INSERT: Menambahkan barang baru ke Supabase PostgreSQL.
  * Sesuai RLS Codelab 5, user_id otomatis terisi dari user yang sedang login.
+ * Jika foto berasal dari kamera/galeri lokal, otomatis diunggah ke Supabase Storage terlebih dahulu.
  */
 export async function tambahBarangBaru(dataBarang: {
   nama: string;
@@ -394,11 +458,16 @@ export async function tambahBarangBaru(dataBarang: {
 }): Promise<Barang> {
   const { data: { user } } = await supabase.auth.getUser();
 
+  let gambarFinal = dataBarang.gambar?.trim() || "";
+  if (gambarFinal && isSupabaseConfigured) {
+    gambarFinal = await uploadGambarBarang(gambarFinal, user?.id);
+  }
+
   const payload = {
     ...dataBarang,
     user_id: user?.id,
     gambar:
-      dataBarang.gambar?.trim() ||
+      gambarFinal ||
       getDefaultGambarBarang(dataBarang.nama, dataBarang.kategori),
   };
 
@@ -481,4 +550,156 @@ export async function hapusBarang(id: string): Promise<void> {
   if (idx !== -1) {
     fallbackBarang.splice(idx, 1);
   }
+}
+
+// ============================================================================
+// FUNGSI ADMINISTRATIF (ADMIN MODERASI & VERIFIKASI LAPORAN - MODUL 6)
+// ============================================================================
+
+export interface FilterAdminParams {
+  statusVerifikasi?: "Semua" | StatusVerifikasi;
+  status?: "Semua" | StatusBarang;
+  keyword?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface RingkasanVerifikasiAdmin {
+  total: number;
+  menunggu: number;
+  diproses: number;
+  disetujui: number;
+  ditolak: number;
+  selesai: number;
+}
+
+/**
+ * SELECT (Admin Dashboard): Mengambil seluruh laporan pengguna dengan filter status_verifikasi.
+ */
+export async function muatBarangAdmin({
+  statusVerifikasi = "Semua",
+  status = "Semua",
+  keyword = "",
+  page = 0,
+  pageSize = 20,
+}: FilterAdminParams): Promise<PaginatedBarangResult> {
+  const from = page * pageSize;
+  const to = from + pageSize - 1;
+  const cleanKata = sanitasiKeywordOr(keyword);
+
+  if (isSupabaseConfigured) {
+    let query = supabase
+      .from("barang")
+      .select("*", { count: "exact" });
+
+    if (statusVerifikasi && statusVerifikasi !== "Semua") {
+      query = query.eq("status_verifikasi", statusVerifikasi);
+    }
+
+    if (status && status !== "Semua") {
+      query = query.eq("status", status);
+    }
+
+    if (cleanKata.length > 0) {
+      query = query.or(
+        `nama.ilike.%${cleanKata}%,lokasi.ilike.%${cleanKata}%,kategori.ilike.%${cleanKata}%`
+      );
+    }
+
+    const { data, error, count } = await query
+      .order("created_at", { ascending: false })
+      .range(from, to);
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    const rows = (data as Barang[]) ?? [];
+    const total = count ?? rows.length;
+    return {
+      data: rows,
+      totalCount: total,
+      hasMore: from + rows.length < total,
+    };
+  }
+
+  const filtered = fallbackBarang.filter((item) => {
+    const verif = item.status_verifikasi ?? "Menunggu";
+    if (statusVerifikasi !== "Semua" && verif !== statusVerifikasi) return false;
+    if (status !== "Semua" && item.status !== status) return false;
+    if (cleanKata.length > 0) {
+      const lower = cleanKata.toLowerCase();
+      return (
+        item.nama.toLowerCase().includes(lower) ||
+        item.lokasi.toLowerCase().includes(lower) ||
+        item.kategori.toLowerCase().includes(lower)
+      );
+    }
+    return true;
+  });
+
+  const sliced = filtered.slice(from, to + 1);
+  return {
+    data: sliced,
+    totalCount: filtered.length,
+    hasMore: from + sliced.length < filtered.length,
+  };
+}
+
+/**
+ * Mengambil ringkasan jumlah laporan berdasarkan status_verifikasi untuk KPI Dashboard Admin.
+ */
+export async function muatRingkasanVerifikasiAdmin(): Promise<RingkasanVerifikasiAdmin> {
+  if (isSupabaseConfigured) {
+    const hitungVerifikasi = async (sv?: StatusVerifikasi): Promise<number> => {
+      let query = supabase
+        .from("barang")
+        .select("*", { count: "exact", head: true });
+      if (sv) {
+        query = query.eq("status_verifikasi", sv);
+      }
+      const { count, error } = await query;
+      if (error) return 0;
+      return count ?? 0;
+    };
+
+    const [total, menunggu, diproses, disetujui, ditolak, selesai] =
+      await Promise.all([
+        hitungVerifikasi(),
+        hitungVerifikasi("Menunggu"),
+        hitungVerifikasi("Diproses"),
+        hitungVerifikasi("Disetujui"),
+        hitungVerifikasi("Ditolak"),
+        hitungVerifikasi("Selesai"),
+      ]);
+
+    return { total, menunggu, diproses, disetujui, ditolak, selesai };
+  }
+
+  const getStatus = (b: Barang) => b.status_verifikasi ?? "Menunggu";
+  return {
+    total: fallbackBarang.length,
+    menunggu: fallbackBarang.filter((b) => getStatus(b) === "Menunggu").length,
+    diproses: fallbackBarang.filter((b) => getStatus(b) === "Diproses").length,
+    disetujui: fallbackBarang.filter((b) => getStatus(b) === "Disetujui").length,
+    ditolak: fallbackBarang.filter((b) => getStatus(b) === "Ditolak").length,
+    selesai: fallbackBarang.filter((b) => getStatus(b) === "Selesai").length,
+  };
+}
+
+/**
+ * UPDATE (Khusus Admin): Memperbarui status_verifikasi dan catatan_admin laporan di Supabase.
+ * Dilindungi oleh RLS & trigger database sehingga User biasa tidak dapat mengubah kolom ini.
+ */
+export async function verifikasiLaporanAdmin(
+  id: string,
+  statusVerifikasi: StatusVerifikasi,
+  catatanAdmin?: string
+): Promise<Barang> {
+  const pembaruan: Partial<Barang> = {
+    status_verifikasi: statusVerifikasi,
+    catatan_admin: catatanAdmin?.trim() || null,
+  };
+
+  return perbaruiBarang(id, pembaruan);
 }

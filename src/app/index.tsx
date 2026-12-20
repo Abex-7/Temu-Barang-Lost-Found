@@ -23,6 +23,7 @@ import {
   muatRingkasanJumlahBarang,
 } from "../services/barangService";
 import { Barang, StatusBarang } from "../types/barang";
+import { useAuth } from "../context/AuthContext";
 import { styles, colors } from "../styles/styles";
 
 // Pilihan tab status
@@ -44,6 +45,7 @@ const PAGE_SIZE = 18;
 
 export default function Index() {
   const router = useRouter();
+  const { isAdmin } = useAuth();
   const { width } = useWindowDimensions();
 
   // Grid responsif: 1 kolom di HP, 2 kolom di tablet, 3 kolom di desktop web
@@ -186,23 +188,63 @@ export default function Index() {
           {/* Logo TEMU BARANG (tanpa Lost&Found) */}
           <Logo variant="full" size="medium" />
 
-          {/* Quick Profile Avatar Shortcut */}
-          <Pressable
-            onPress={() => router.push("/profil")}
-            hitSlop={8}
-            style={{
-              width: 38,
-              height: 38,
-              borderRadius: 19,
-              backgroundColor: colors.surfaceSecondary,
-              alignItems: "center",
-              justifyContent: "center",
-              borderWidth: 1,
-              borderColor: colors.borderLight,
-            }}
-          >
-            <Ionicons name="person-outline" size={19} color={colors.primary} />
-          </Pressable>
+          {/* Shortcut Notifikasi & Profil */}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            {isAdmin && (
+              <Pressable
+                onPress={() => router.replace("/admin" as any)}
+                hitSlop={8}
+                style={{
+                  backgroundColor: colors.primary,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 9999,
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: "800", color: "#FFFFFF" }}>
+                  Dashboard Admin
+                </Text>
+              </Pressable>
+            )}
+
+            <Pressable
+              onPress={() => router.push("/notifikasi" as any)}
+              hitSlop={8}
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: 19,
+                backgroundColor: colors.secondaryTint,
+                alignItems: "center",
+                justifyContent: "center",
+                borderWidth: 1,
+                borderColor: colors.secondaryTintBorder,
+              }}
+            >
+              <Ionicons
+                name="notifications-outline"
+                size={19}
+                color={colors.primary}
+              />
+            </Pressable>
+
+            <Pressable
+              onPress={() => router.push("/profil")}
+              hitSlop={8}
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: 19,
+                backgroundColor: colors.surfaceSecondary,
+                alignItems: "center",
+                justifyContent: "center",
+                borderWidth: 1,
+                borderColor: colors.borderLight,
+              }}
+            >
+              <Ionicons name="person-outline" size={19} color={colors.primary} />
+            </Pressable>
+          </View>
         </View>
       </View>
 

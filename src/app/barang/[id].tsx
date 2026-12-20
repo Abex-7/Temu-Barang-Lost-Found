@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import {
   View,
   Text,
+  TextInput,
   Image,
   ScrollView,
   Pressable,
@@ -18,9 +19,12 @@ import {
   muatDetailBarang,
   perbaruiBarang,
   hapusBarang,
+  verifikasiLaporanAdmin,
   getGambarBarang,
 } from "../../services/barangService";
-import { Barang } from "../../types/barang";
+import { picuPushPerubahanStatusKeUser } from "../../services/notificationService";
+import { getVerifikasiBadgeStyle } from "../admin/index";
+import { Barang, StatusVerifikasi } from "../../types/barang";
 import { useAuth } from "../../context/AuthContext";
 
 /**
@@ -33,10 +37,11 @@ import { useAuth } from "../../context/AuthContext";
  */
 export default function DetailBarang() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
   const { id } = useLocalSearchParams<{ id: string }>();
 
   const [barang, setBarang] = useState<Barang | null>(null);
+  const [catatanAdmin, setCatatanAdmin] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,7 +52,9 @@ export default function DetailBarang() {
       setLoading(true);
       setError(null);
       try {
-        setBarang(await muatDetailBarang(id));
+        const data = await muatDetailBarang(id);
+        setBarang(data);
+        setCatatanAdmin(data.catatan_admin ?? "");
       } catch (e) {
         setError(e instanceof Error ? e.message : "Terjadi kesalahan");
       } finally {
@@ -61,7 +68,7 @@ export default function DetailBarang() {
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace("/");
+      router.replace(isAdmin ? ("/admin" as any) : "/");
     }
   };
 
@@ -99,7 +106,44 @@ export default function DetailBarang() {
     }
   };
 
-  // Codelab 5 D: DELETE data barang (RLS Owner check)
+  // Verifikasi & Ubah Status Laporan Khusus Admin (Modul 6)
+  const handleVerifikasiAdmin = async (statusVerifikasiBaru: StatusVerifikasi) => {
+    if (!barang || !isAdmin) return;
+
+    setActionLoading(true);
+    try {
+      // 1. Simpan perubahan ke Supabase terlebih dahulu
+      const hasil = await verifikasiLaporanAdmin(
+        barang.id,
+        statusVerifikasiBaru,
+        catatanAdmin
+      );
+      setBarang(hasil);
+
+      // 2. Setelah DB berhasil diperbarui, kirim push notification ke pemilik laporan
+      const pushRes = await picuPushPerubahanStatusKeUser(hasil.id);
+
+      Alert.alert(
+        "Status Verifikasi Diperbarui",
+        `Laporan "${hasil.nama}" kini berstatus "${statusVerifikasiBaru}".${
+          pushRes.ok
+            ? "\nNotifikasi push telah dikirim ke pemilik laporan."
+            : "\nPerubahan tersimpan di database (uji remote push juga tersedia di Pusat Notifikasi / Expo Push Tool)."
+        }`
+      );
+    } catch (err) {
+      Alert.alert(
+        "Gagal Memperbarui Verifikasi",
+        err instanceof Error
+          ? err.message
+          : "Pastikan akun Anda memiliki role Admin dan migrasi SQL Modul 6 sudah dijalankan."
+      );
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Codelab 5 D: DELETE data barang (RLS Owner / Admin check)
   const handleHapus = () => {
     if (!barang) return;
 
@@ -116,7 +160,11 @@ export default function DetailBarang() {
             try {
               await hapusBarang(barang.id);
               Alert.alert("Berhasil", "Laporan berhasil dihapus.", [
-                { text: "OK", onPress: () => router.replace("/") },
+                {
+                  text: "OK",
+                  onPress: () =>
+                    router.replace(isAdmin ? ("/admin" as any) : "/"),
+                },
               ]);
             } catch (err) {
               Alert.alert(
@@ -165,6 +213,32 @@ export default function DetailBarang() {
 
   const isDitemukan = barang.status === "Ditemukan";
   const isOwner = Boolean(user && barang.user_id && barang.user_id === user.id);
+  const statusVerifikasi: StatusVerifikasi =
+    barang.status_verifikasi ?? "Menunggu";
+  const verifBadge = getVerifikasiBadgeStyle(statusVerifikasi);
+
+  // Proteksi tambahan: laporan yang ditolak hanya boleh dilihat pemiliknya atau Admin
+  if (statusVerifikasi === "Ditolak" && !isOwner && !isAdmin) {
+    return (
+      <View style={styles.detailContainer}>
+        <View style={styles.emptyContainer}>
+          <View style={styles.emptyIconWrap}>
+            <Ionicons name="lock-closed-outline" size={28} color={colors.primary} />
+          </View>
+          <Text style={styles.emptyTitle}>Akses Terbatas</Text>
+          <Text style={styles.emptySubtitle}>
+            Laporan ini tidak tersedia untuk publik.
+          </Text>
+          <Pressable
+            style={[styles.tombol, { width: 200, marginTop: 16 }]}
+            onPress={() => router.replace("/")}
+          >
+            <Text style={styles.tombolText}>Kembali ke Beranda</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.detailContainer}>
@@ -267,7 +341,51 @@ export default function DetailBarang() {
                 {barang.status}
               </Text>
             </View>
+            <View
+              style={[
+                styles.badge,
+                {
+                  backgroundColor: verifBadge.bg,
+                  borderColor: verifBadge.border,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                },
+              ]}
+            >
+              <Ionicons name={verifBadge.icon} size={12} color={verifBadge.text} />
+              <Text style={[styles.badgeText, { color: verifBadge.text }]}>
+                Verifikasi: {statusVerifikasi}
+              </Text>
+            </View>
           </View>
+
+          {barang.catatan_admin ? (
+            <View
+              style={{
+                marginTop: 10,
+                padding: 12,
+                borderRadius: 12,
+                backgroundColor: colors.surfaceSecondary,
+                borderWidth: 1,
+                borderColor: colors.border,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: "800",
+                  color: colors.primary,
+                  marginBottom: 2,
+                }}
+              >
+                Catatan Admin:
+              </Text>
+              <Text style={{ fontSize: 12, color: colors.textPrimary }}>
+                {barang.catatan_admin}
+              </Text>
+            </View>
+          ) : null}
 
           <Text style={styles.detailKeterangan}>
             {getStatusLabel(barang.status)}
@@ -335,8 +453,116 @@ export default function DetailBarang() {
             </View>
           </View>
 
-          {/* 4. Action Panel Khusus Pemilik Laporan (RLS Demonstration) */}
-          {isOwner && (
+          {/* 4A. Panel Moderasi & Verifikasi Khusus Admin (Modul 6) */}
+          {isAdmin && (
+            <View
+              style={{
+                marginTop: 20,
+                padding: 16,
+                backgroundColor: colors.secondaryTint,
+                borderRadius: 18,
+                borderWidth: 1,
+                borderColor: colors.secondaryTintBorder,
+                gap: 12,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Ionicons name="shield-checkmark" size={17} color={colors.primary} />
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: "800",
+                    color: colors.primary,
+                  }}
+                >
+                  Panel Moderasi &amp; Verifikasi Admin
+                </Text>
+              </View>
+
+              <TextInput
+                style={{
+                  backgroundColor: colors.surface,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  borderRadius: 12,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  fontSize: 13,
+                  color: colors.textPrimary,
+                }}
+                placeholder="Catatan Admin (opsional, misal alasan penolakan / info pos)"
+                placeholderTextColor={colors.textMuted}
+                value={catatanAdmin}
+                onChangeText={setCatatanAdmin}
+                editable={!actionLoading}
+              />
+
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                {(
+                  [
+                    { status: "Diproses", bg: "#2563EB", label: "Proses" },
+                    { status: "Disetujui", bg: "#059669", label: "Setujui" },
+                    { status: "Ditolak", bg: "#DC2626", label: "Tolak" },
+                    { status: "Selesai", bg: "#374151", label: "Selesai" },
+                  ] as { status: StatusVerifikasi; bg: string; label: string }[]
+                ).map((btn) => (
+                  <Pressable
+                    key={btn.status}
+                    onPress={() => handleVerifikasiAdmin(btn.status)}
+                    disabled={actionLoading}
+                    style={{
+                      flexGrow: 1,
+                      minWidth: "45%",
+                      backgroundColor: btn.bg,
+                      paddingVertical: 10,
+                      paddingHorizontal: 12,
+                      borderRadius: 9999,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    {actionLoading ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text
+                        style={{
+                          color: "#FFFFFF",
+                          fontWeight: "800",
+                          fontSize: 12,
+                        }}
+                      >
+                        {btn.label}
+                      </Text>
+                    )}
+                  </Pressable>
+                ))}
+              </View>
+
+              <Pressable
+                onPress={handleHapus}
+                disabled={actionLoading}
+                style={{
+                  backgroundColor: "#FEF2F2",
+                  borderWidth: 1,
+                  borderColor: "#FECACA",
+                  paddingVertical: 10,
+                  borderRadius: 9999,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexDirection: "row",
+                  gap: 6,
+                }}
+              >
+                <Ionicons name="trash-outline" size={15} color="#DC2626" />
+                <Text style={{ color: "#DC2626", fontWeight: "800", fontSize: 12 }}>
+                  Hapus Laporan (Admin)
+                </Text>
+              </Pressable>
+            </View>
+          )}
+
+          {/* 4B. Action Panel Khusus Pemilik Laporan (RLS Demonstration) */}
+          {isOwner && !isAdmin && (
             <View
               style={{
                 marginTop: 20,

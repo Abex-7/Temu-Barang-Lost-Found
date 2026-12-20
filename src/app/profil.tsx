@@ -28,12 +28,22 @@ import { Barang } from "../types/barang";
  */
 export default function Profil() {
   const router = useRouter();
-  const { user, signOut, isConfigured } = useAuth();
+  const {
+    user,
+    profile,
+    role,
+    isAdmin,
+    profileError,
+    refreshProfile,
+    signOut,
+    isConfigured,
+  } = useAuth();
 
   const [laporanSaya, setLaporanSaya] = useState<Barang[]>([]);
   const [loadingLaporan, setLoadingLaporan] = useState<boolean>(true);
 
   const namaPengguna =
+    profile?.nama ||
     (user?.user_metadata?.callsign as string) ||
     (user?.user_metadata?.nama as string) ||
     "Mahasiswa UMM";
@@ -60,11 +70,18 @@ export default function Profil() {
     ambilLaporanSaya();
   }, [user]);
 
+  // Sinkronkan ulang role dari backend saat halaman Profil dibuka
+  useEffect(() => {
+    if (user) {
+      refreshProfile();
+    }
+  }, [user?.id, refreshProfile]);
+
   const kembali = () => {
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace("/");
+      router.replace(isAdmin ? ("/admin" as any) : "/");
     }
   };
 
@@ -246,34 +263,53 @@ export default function Profil() {
             {emailPengguna}
           </Text>
 
-          {/* Badge Status Supabase */}
+          {/* Badge Status Role & Supabase */}
           <View
             style={{
-              backgroundColor: colors.secondaryTint,
+              backgroundColor: isAdmin ? colors.primary : colors.secondaryTint,
               borderRadius: 9999,
               paddingHorizontal: 12,
               paddingVertical: 5,
               borderWidth: 1,
-              borderColor: colors.secondaryTintBorder,
+              borderColor: isAdmin ? colors.primary : colors.secondaryTintBorder,
               marginTop: 12,
               flexDirection: "row",
               alignItems: "center",
               gap: 4,
             }}
           >
-            <Ionicons name="shield-checkmark" size={13} color={colors.primary} />
+            <Ionicons
+              name="shield-checkmark"
+              size={13}
+              color={isAdmin ? "#FFFFFF" : colors.primary}
+            />
             <Text
               style={{
                 fontSize: 11,
                 fontWeight: "800",
-                color: colors.primary,
+                color: isAdmin ? "#FFFFFF" : colors.primary,
               }}
             >
               {isConfigured
-                ? "Akun Cloud Supabase Terverifikasi"
+                ? isAdmin
+                  ? "Role: ADMIN (Terverifikasi Backend)"
+                  : `Role: ${role.toUpperCase()} • Akun Supabase Terverifikasi`
                 : "Mode Demo Mahasiswa"}
             </Text>
           </View>
+
+          {profileError && (
+            <Text
+              style={{
+                fontSize: 11,
+                color: colors.danger,
+                marginTop: 6,
+                textAlign: "center",
+              }}
+            >
+              Info Role DB: {profileError}
+            </Text>
+          )}
         </View>
 
         {/* 3. Tiga Kartu Ringkasan Aktivitas (Stats Row) */}
@@ -557,6 +593,16 @@ export default function Profil() {
                         {item.lokasi}
                       </Text>
                     </View>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: "700",
+                        color: colors.primary,
+                        marginTop: 3,
+                      }}
+                    >
+                      Status Verifikasi: {item.status_verifikasi ?? "Menunggu"}
+                    </Text>
                   </View>
 
                   {/* Pill Status Mini */}
@@ -623,6 +669,98 @@ export default function Profil() {
             }),
           }}
         >
+          {isAdmin && (
+            <Pressable
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                paddingHorizontal: 16,
+                paddingVertical: 14,
+                borderBottomWidth: 1,
+                borderBottomColor: colors.borderLight,
+                justifyContent: "space-between",
+              }}
+              onPress={() => router.replace("/admin" as any)}
+              android_ripple={{ color: "rgba(88, 24, 37, 0.05)" }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                <View
+                  style={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: 12,
+                    backgroundColor: colors.primary,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Ionicons name="shield-outline" size={18} color="#FFFFFF" />
+                </View>
+                <Text
+                  style={{
+                    fontSize: 14,
+                    fontWeight: "700",
+                    color: colors.textPrimary,
+                  }}
+                >
+                  Buka Dashboard Admin
+                </Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={16}
+                color={colors.textSecondary}
+              />
+            </Pressable>
+          )}
+
+          <Pressable
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              paddingHorizontal: 16,
+              paddingVertical: 14,
+              borderBottomWidth: 1,
+              borderBottomColor: colors.borderLight,
+              justifyContent: "space-between",
+            }}
+            onPress={() => router.push("/notifikasi" as any)}
+            android_ripple={{ color: "rgba(88, 24, 37, 0.05)" }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+              <View
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 12,
+                  backgroundColor: colors.secondaryTint,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Ionicons
+                  name="notifications-outline"
+                  size={18}
+                  color={colors.primary}
+                />
+              </View>
+              <Text
+                style={{
+                  fontSize: 14,
+                  fontWeight: "700",
+                  color: colors.textPrimary,
+                }}
+              >
+                Pusat Notifikasi &amp; Push Token (Modul 6)
+              </Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={16}
+              color={colors.textSecondary}
+            />
+          </Pressable>
+
           <Pressable
             style={{
               flexDirection: "row",
@@ -661,6 +799,53 @@ export default function Profil() {
                 }}
               >
                 Buat Laporan Barang Baru
+              </Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={16}
+              color={colors.textSecondary}
+            />
+          </Pressable>
+
+          <Pressable
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              paddingHorizontal: 16,
+              paddingVertical: 14,
+              borderBottomWidth: 1,
+              borderBottomColor: colors.borderLight,
+              justifyContent: "space-between",
+            }}
+            onPress={() => router.push("/lokasi" as any)}
+            android_ripple={{ color: "rgba(88, 24, 37, 0.05)" }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+              <View
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 12,
+                  backgroundColor: colors.secondaryTint,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Ionicons
+                  name="location-outline"
+                  size={18}
+                  color={colors.primary}
+                />
+              </View>
+              <Text
+                style={{
+                  fontSize: 14,
+                  fontWeight: "700",
+                  color: colors.textPrimary,
+                }}
+              >
+                Cek Lokasi / GPS Kampus
               </Text>
             </View>
             <Ionicons

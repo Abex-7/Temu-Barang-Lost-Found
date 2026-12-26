@@ -18,6 +18,11 @@ import {
   NotificationPayloadData,
   PushRegistrationResult,
 } from "../services/notificationService";
+import {
+  muatBarangAdmin,
+  muatLaporanPengguna,
+} from "../services/barangService";
+import { Barang, StatusVerifikasi } from "../types/barang";
 
 // Konfigurasi handler foreground sekali di tingkat modul (Modul 6)
 configureNotificationHandler();
@@ -30,6 +35,17 @@ export interface ReceivedNotificationLog {
   receivedAt: string;
 }
 
+export interface InboxNotificationItem {
+  id: string;
+  title: string;
+  body: string;
+  type: "new_report" | "report_update" | "info";
+  reportId?: string;
+  statusVerifikasi?: StatusVerifikasi;
+  createdAt: string;
+  read: boolean;
+}
+
 interface NotificationContextType {
   expoPushToken: string | null;
   permissionStatus: string;
@@ -38,8 +54,14 @@ interface NotificationContextType {
   registeringToken: boolean;
   lastScheduledId: string | null;
   lastNotification: ReceivedNotificationLog | null;
+  notifications: InboxNotificationItem[];
+  unreadCount: number;
+  inboxLoading: boolean;
   setLastScheduledId: (id: string | null) => void;
   registerToken: () => Promise<PushRegistrationResult>;
+  refreshInbox: () => Promise<void>;
+  markAsRead: (id: string) => void;
+  markAllAsRead: () => void;
 }
 
 const NotificationContext = createContext<NotificationContextType>({
@@ -50,6 +72,9 @@ const NotificationContext = createContext<NotificationContextType>({
   registeringToken: false,
   lastScheduledId: null,
   lastNotification: null,
+  notifications: [],
+  unreadCount: 0,
+  inboxLoading: false,
   setLastScheduledId: () => {},
   registerToken: async () => ({
     token: null,
@@ -58,6 +83,9 @@ const NotificationContext = createContext<NotificationContextType>({
     projectId: null,
     savedToSupabase: false,
   }),
+  refreshInbox: async () => {},
+  markAsRead: () => {},
+  markAllAsRead: () => {},
 });
 
 export const useNotifications = () => useContext(NotificationContext);
@@ -74,6 +102,90 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   const [lastScheduledId, setLastScheduledId] = useState<string | null>(null);
   const [lastNotification, setLastNotification] =
     useState<ReceivedNotificationLog | null>(null);
+  const [notifications, setNotifications] = useState<InboxNotificationItem[]>([]);
+  const [inboxLoading, setInboxLoading] = useState<boolean>(false);
+  const readIdsRef = useRef<Set<string>>(new Set());
+
+  const mapBarangToInbox = useCallback(
+    (item: Barang, forAdmin: boolean): InboxNotificationItem => {
+      const sv: StatusVerifikasi = item.status_verifikasi ?? "Menunggu";
+      const id = `barang-${item.id}-${sv}`;
+      if (forAdmin) {
+        return {
+          id,
+          title: `Laporan ${item.status}: ${item.nama}`,
+          body: `${item.lokasi} • ${item.kategori} — Status verifikasi: ${sv}. Ketuk untuk memeriksa.`,
+          type: "new_report",
+          reportId: item.id,
+          statusVerifikasi: sv,
+          createdAt: item.updated_at || item.created_at || new Date().toISOString(),
+          read: readIdsRef.current.has(id) || (sv !== "Menunggu" && sv !== "Diproses"),
+        };
+      }
+      return {
+        id,
+        title: `Status Laporan: ${sv}`,
+        body: item.catatan_admin
+          ? `"${item.nama}" (${sv}) — Catatan Admin: ${item.catatan_admin}`
+          : `Laporan "${item.nama}" di ${item.lokasi} saat ini berstatus ${sv}.`,
+        type: "report_update",
+        reportId: item.id,
+        statusVerifikasi: sv,
+        createdAt: item.updated_at || item.created_at || new Date().toISOString(),
+        read: readIdsRef.current.has(id) || sv === "Menunggu",
+      };
+    },
+    []
+  );
+
+  const refreshInbox = useCallback(async () => {
+    if (!user?.id) {
+      setNotifications([]);
+      return;
+    }
+    setInboxLoading(true);
+    try {
+      const isAdminRole = role === "admin";
+      const rows = isAdminRole
+        ? (await muatBarangAdmin({ statusVerifikasi: "Semua", page: 0, pageSize: 20 })).data
+        : await muatLaporanPengguna(user.id);
+
+      const mapped = rows.map((item) => mapBarangToInbox(item, isAdminRole));
+      setNotifications((prev) => {
+        const liveItems = prev.filter((n) => n.id.startsWith("live-"));
+        const existingIds = new Set(liveItems.map((n) => n.id));
+        return [...liveItems, ...mapped.filter((m) => !existingIds.has(m.id))];
+      });
+    } catch {
+      // Abaikan error muat inbox
+    } finally {
+      setInboxLoading(false);
+    }
+  }, [user?.id, role, mapBarangToInbox]);
+
+  useEffect(() => {
+    if (!authLoading && user?.id) {
+      refreshInbox();
+    } else if (!authLoading && !user) {
+      setNotifications([]);
+    }
+  }, [authLoading, user?.id, role, refreshInbox]);
+
+  const markAsRead = useCallback((id: string) => {
+    readIdsRef.current.add(id);
+    setNotifications((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, read: true } : item))
+    );
+  }, []);
+
+  const markAllAsRead = useCallback(() => {
+    setNotifications((prev) => {
+      prev.forEach((item) => readIdsRef.current.add(item.id));
+      return prev.map((item) => ({ ...item, read: true }));
+    });
+  }, []);
+
+  const unreadCount = notifications.filter((n) => !n.read).length;
 
   // Antrean respons notifikasi yang masuk sebelum session & role selesai diverifikasi
   const [pendingResponse, setPendingResponse] = useState<{
@@ -163,13 +275,26 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       (notification) => {
         if (!isMounted) return;
         const content = notification.request.content;
+        const rawData = (content.data ?? {}) as NotificationPayloadData;
         setLastNotification({
           title: content.title ?? "Notifikasi",
           body: content.body ?? "",
-          data: (content.data ?? {}) as NotificationPayloadData,
+          data: rawData,
           source: "foreground",
           receivedAt: new Date().toLocaleTimeString("id-ID"),
         });
+        setNotifications((prev) => [
+          {
+            id: `live-${notification.request.identifier || Date.now()}`,
+            title: content.title ?? "Notifikasi",
+            body: content.body ?? "",
+            type: rawData.type === "new_report" ? "new_report" : "report_update",
+            reportId: rawData.reportId,
+            createdAt: new Date().toISOString(),
+            read: false,
+          },
+          ...prev,
+        ]);
       }
     );
 
@@ -202,8 +327,14 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         registeringToken,
         lastScheduledId,
         lastNotification,
+        notifications,
+        unreadCount,
+        inboxLoading,
         setLastScheduledId,
         registerToken,
+        refreshInbox,
+        markAsRead,
+        markAllAsRead,
       }}
     >
       {children}

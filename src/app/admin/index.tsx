@@ -18,6 +18,7 @@ import SearchBar from "../../components/SearchBar";
 import Loading from "../../components/Loading";
 import ErrorMessage from "../../components/ErrorMessage";
 import { useAuth } from "../../context/AuthContext";
+import { useNotifications } from "../../context/NotificationContext";
 import {
   muatBarangAdmin,
   muatRingkasanVerifikasiAdmin,
@@ -85,6 +86,7 @@ export function getVerifikasiBadgeStyle(status?: StatusVerifikasi) {
 export default function AdminDashboardScreen() {
   const router = useRouter();
   const { isAdmin, loading: authLoading } = useAuth();
+  const { unreadCount } = useNotifications();
 
   const [items, setItems] = useState<Barang[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
@@ -250,6 +252,28 @@ export default function AdminDashboardScreen() {
                 size={19}
                 color={colors.primary}
               />
+              {unreadCount > 0 && (
+                <View
+                  style={{
+                    position: "absolute",
+                    top: -2,
+                    right: -2,
+                    minWidth: 17,
+                    height: 17,
+                    borderRadius: 9,
+                    backgroundColor: "#DC2626",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    paddingHorizontal: 4,
+                    borderWidth: 1.5,
+                    borderColor: "#FFFFFF",
+                  }}
+                >
+                  <Text style={{ color: "#FFFFFF", fontSize: 9, fontWeight: "900" }}>
+                    {unreadCount > 9 ? "9+" : unreadCount}
+                  </Text>
+                </View>
+              )}
             </Pressable>
 
             <Pressable
@@ -346,17 +370,44 @@ export default function AdminDashboardScreen() {
         </ScrollView>
       </View>
 
-      {/* 4. Filter Jenis Laporan */}
-      <View style={styles.tabBar}>
+      {/* 4. Filter Jenis Laporan Bergaya Pill */}
+      <View
+        style={{
+          flexDirection: "row",
+          gap: 8,
+          paddingHorizontal: 16,
+          paddingVertical: 10,
+          backgroundColor: colors.surface,
+          borderBottomWidth: 1,
+          borderBottomColor: colors.borderLight,
+        }}
+      >
         {(["Semua", "Dicari", "Ditemukan"] as FilterJenis[]).map((jenis) => {
           const active = filterJenis === jenis;
           return (
             <Pressable
               key={jenis}
-              style={[styles.tabItem, active && styles.tabItemAktif]}
               onPress={() => setFilterJenis(jenis)}
+              style={{
+                flex: 1,
+                paddingVertical: 8,
+                paddingHorizontal: 10,
+                borderRadius: 9999,
+                backgroundColor: active ? colors.primary : colors.surfaceSecondary,
+                borderWidth: 1,
+                borderColor: active ? colors.primary : colors.borderLight,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
             >
-              <Text style={[styles.tabLabel, active && styles.tabLabelAktif]}>
+              <Text
+                numberOfLines={1}
+                style={{
+                  fontSize: 12,
+                  fontWeight: "700",
+                  color: active ? "#FFFFFF" : colors.textSecondary,
+                }}
+              >
                 {jenis === "Semua"
                   ? "Semua Jenis"
                   : jenis === "Dicari"

@@ -24,6 +24,7 @@ import {
 } from "../services/barangService";
 import { Barang, StatusBarang } from "../types/barang";
 import { useAuth } from "../context/AuthContext";
+import { useNotifications } from "../context/NotificationContext";
 import { styles, colors } from "../styles/styles";
 
 // Pilihan tab status
@@ -46,6 +47,7 @@ const PAGE_SIZE = 18;
 export default function Index() {
   const router = useRouter();
   const { isAdmin } = useAuth();
+  const { unreadCount } = useNotifications();
   const { width } = useWindowDimensions();
 
   // Grid responsif: 1 kolom di HP, 2 kolom di tablet, 3 kolom di desktop web
@@ -226,6 +228,28 @@ export default function Index() {
                 size={19}
                 color={colors.primary}
               />
+              {unreadCount > 0 && (
+                <View
+                  style={{
+                    position: "absolute",
+                    top: -2,
+                    right: -2,
+                    minWidth: 17,
+                    height: 17,
+                    borderRadius: 9,
+                    backgroundColor: "#DC2626",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    paddingHorizontal: 4,
+                    borderWidth: 1.5,
+                    borderColor: "#FFFFFF",
+                  }}
+                >
+                  <Text style={{ color: "#FFFFFF", fontSize: 9, fontWeight: "900" }}>
+                    {unreadCount > 9 ? "9+" : unreadCount}
+                  </Text>
+                </View>
+              )}
             </Pressable>
 
             <Pressable
@@ -294,42 +318,55 @@ export default function Index() {
         </ScrollView>
       </View>
 
-      {/* 4. Filter Status Bar (Semua, Dicari, Ditemukan) */}
-      <View style={styles.tabBar}>
-        <Pressable
-          style={[styles.tabItem, tab === "Semua" && styles.tabItemAktif]}
-          onPress={() => setTab("Semua")}
-        >
-          <Text
-            style={[styles.tabLabel, tab === "Semua" && styles.tabLabelAktif]}
-          >
-            Semua Status
-          </Text>
-        </Pressable>
-
-        <Pressable
-          style={[styles.tabItem, tab === "Dicari" && styles.tabItemAktif]}
-          onPress={() => setTab("Dicari")}
-        >
-          <Text style={styles.tabEmoji}>📢</Text>
-          <Text
-            style={[styles.tabLabel, tab === "Dicari" && styles.tabLabelAktif]}
-          >
-            Dicari ({totalDicari.toLocaleString("id-ID")})
-          </Text>
-        </Pressable>
-
-        <Pressable
-          style={[styles.tabItem, tab === "Ditemukan" && styles.tabItemAktif]}
-          onPress={() => setTab("Ditemukan")}
-        >
-          <Text style={styles.tabEmoji}>✓</Text>
-          <Text
-            style={[styles.tabLabel, tab === "Ditemukan" && styles.tabLabelAktif]}
-          >
-            Ditemukan ({totalDitemukan.toLocaleString("id-ID")})
-          </Text>
-        </Pressable>
+      {/* 4. Filter Status Bar Bergaya Pill (Konsisten dengan Admin) */}
+      <View
+        style={{
+          flexDirection: "row",
+          gap: 8,
+          paddingHorizontal: 16,
+          paddingVertical: 10,
+          backgroundColor: colors.surface,
+          borderBottomWidth: 1,
+          borderBottomColor: colors.borderLight,
+        }}
+      >
+        {(
+          [
+            { id: "Semua" as Tab, label: "Semua Status" },
+            { id: "Dicari" as Tab, label: `📢 Dicari (${totalDicari.toLocaleString("id-ID")})` },
+            { id: "Ditemukan" as Tab, label: `✓ Ditemukan (${totalDitemukan.toLocaleString("id-ID")})` },
+          ]
+        ).map((item) => {
+          const active = tab === item.id;
+          return (
+            <Pressable
+              key={item.id}
+              onPress={() => setTab(item.id)}
+              style={{
+                flex: item.id === "Semua" ? 0.9 : 1.05,
+                paddingVertical: 8,
+                paddingHorizontal: 10,
+                borderRadius: 9999,
+                backgroundColor: active ? colors.primary : colors.surfaceSecondary,
+                borderWidth: 1,
+                borderColor: active ? colors.primary : colors.borderLight,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Text
+                numberOfLines={1}
+                style={{
+                  fontSize: 12,
+                  fontWeight: "700",
+                  color: active ? "#FFFFFF" : colors.textSecondary,
+                }}
+              >
+                {item.label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
 
       {/* 5. Main Vertical Feed Area (Scroll ke Bawah + Grid Responsif + Infinite Scroll) */}

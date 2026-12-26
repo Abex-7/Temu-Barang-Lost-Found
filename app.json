@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Temu_Barang_Lost_Found",
+    "name": "Temu Barang UMM",
     "slug": "Temu_Barang_Lost_Found",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -11,11 +11,10 @@
       "icon": "./assets/expo.icon"
     },
     "android": {
+      "package": "com.umm.temubarang",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
-        "backgroundImage": "./assets/images/android-icon-background.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+        "backgroundColor": "#581825",
+        "foregroundImage": "./assets/images/android-icon-foreground.png"
       },
       "predictiveBackGestureEnabled": false,
       "permissions": [
@@ -34,9 +33,9 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#208AEF",
+          "backgroundColor": "#581825",
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 76
+          "imageWidth": 220
         }
       ],
       "expo-secure-store",
@@ -79,9 +78,9 @@
         }
       },
       "eas": {
-        "projectId": "774c5960-5aa0-4829-83e0-609d0425044c"
+        "projectId": "93f60b97-6fb3-4389-8737-4262d8a2454b"
       }
     },
-    "owner": "abex911"
+    "owner": "falihinredos-team"
   }
 }

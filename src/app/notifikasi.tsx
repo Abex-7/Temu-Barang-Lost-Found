@@ -7,6 +7,7 @@ import {
   Alert,
   ActivityIndicator,
   Platform,
+  RefreshControl,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -15,7 +16,10 @@ import * as Device from "expo-device";
 import * as Clipboard from "expo-clipboard";
 import { colors } from "../styles/styles";
 import { useAuth } from "../context/AuthContext";
-import { useNotifications } from "../context/NotificationContext";
+import {
+  useNotifications,
+  InboxNotificationItem,
+} from "../context/NotificationContext";
 import {
   kirimNotifikasiLokalInstan,
   jadwalkanNotifikasiLokalTertunda,
@@ -27,9 +31,44 @@ import {
   muatLaporanPengguna,
 } from "../services/barangService";
 
+type FilterNotif = "Semua" | "Belum Dibaca";
+
+function formatWaktuRelatif(isoString: string): string {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return "Baru saja";
+  const diffMs = Date.now() - date.getTime();
+  const diffMin = Math.floor(diffMs / 60000);
+  if (diffMin < 1) return "Baru saja";
+  if (diffMin < 60) return `${diffMin} menit lalu`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} jam lalu`;
+  return date.toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+function getNotifIcon(item: InboxNotificationItem) {
+  switch (item.statusVerifikasi) {
+    case "Disetujui":
+      return { name: "checkmark-circle" as const, color: "#059669", bg: "#ECFDF5" };
+    case "Ditolak":
+      return { name: "close-circle" as const, color: "#DC2626", bg: "#FEF2F2" };
+    case "Diproses":
+      return { name: "sync-circle" as const, color: "#2563EB", bg: "#EFF6FF" };
+    case "Selesai":
+      return { name: "checkmark-done-circle" as const, color: "#374151", bg: "#F3F4F6" };
+    default:
+      return item.type === "new_report"
+        ? { name: "megaphone" as const, color: colors.primary, bg: colors.secondaryTint }
+        : { name: "notifications" as const, color: "#D97706", bg: "#FFFBEB" };
+  }
+}
+
 export default function NotifikasiScreen() {
   const router = useRouter();
-  const { user, role, isAdmin } = useAuth();
+  const { user, isAdmin } = useAuth();
   const {
     expoPushToken,
     permissionStatus,
@@ -37,11 +76,18 @@ export default function NotifikasiScreen() {
     savedToSupabase,
     registeringToken,
     lastScheduledId,
-    lastNotification,
+    notifications,
+    unreadCount,
+    inboxLoading,
     setLastScheduledId,
     registerToken,
+    refreshInbox,
+    markAsRead,
+    markAllAsRead,
   } = useNotifications();
 
+  const [filter, setFilter] = useState<FilterNotif>("Semua");
+  const [showPushSettings, setShowPushSettings] = useState<boolean>(false);
   const [sampleReportId, setSampleReportId] = useState<string>("");
   const [busyLocal, setBusyLocal] = useState<boolean>(false);
 
@@ -77,17 +123,24 @@ export default function NotifikasiScreen() {
     }
   };
 
+  const handleTapNotifikasi = (item: InboxNotificationItem) => {
+    markAsRead(item.id);
+    if (item.reportId) {
+      router.push({ pathname: "/barang/[id]", params: { id: item.reportId } });
+    }
+  };
+
   const handleDaftarToken = async () => {
     const res = await registerToken();
     if (res.token) {
       Alert.alert(
-        "Token Push Berhasil Diperoleh",
+        "Push Notification Aktif",
         res.savedToSupabase
-          ? "Expo Push Token berhasil diambil dan disimpan ke Supabase."
-          : "Expo Push Token berhasil diambil (siap dipakai untuk uji Expo Push Tool)."
+          ? "Perangkat berhasil terdaftar untuk menerima notifikasi real-time."
+          : "Expo Push Token berhasil diperoleh."
       );
     } else if (res.error) {
-      Alert.alert("Pendaftaran Token", res.error);
+      Alert.alert("Pengaturan Push", res.error);
     }
   };
 
@@ -101,113 +154,81 @@ export default function NotifikasiScreen() {
     setBusyLocal(true);
     try {
       const payloadId = sampleReportId || undefined;
-      if (isAdmin) {
-        await kirimNotifikasiLokalInstan({
-          title: "Laporan Kehilangan Baru",
-          body: "Ada pengguna yang mengirim laporan kehilangan barang. Ketuk untuk memeriksa laporan.",
-          channelId: "laporan-baru",
-          data: {
-            type: "new_report",
-            ...(payloadId ? { reportId: payloadId } : {}),
-          },
-        });
-      } else {
-        await kirimNotifikasiLokalInstan({
-          title: "Laporan Berhasil Dikirim",
-          body: "Laporan barang kamu berhasil dikirim dan menunggu pemeriksaan Admin.",
-          channelId: "status-laporan",
-          data: {
-            type: "report_update",
-            ...(payloadId ? { reportId: payloadId } : {}),
-          },
-        });
-      }
-    } catch (err) {
-      Alert.alert(
-        "Gagal Memicu Notifikasi",
-        err instanceof Error ? err.message : "Periksa izin notifikasi perangkat."
-      );
-    } finally {
-      setBusyLocal(false);
-    }
-  };
-
-  const handleJadwalkanNotifikasi = async () => {
-    setBusyLocal(true);
-    try {
-      const payloadId = sampleReportId || undefined;
-      const id = await jadwalkanNotifikasiLokalTertunda({
-        title: isAdmin
-          ? "Pengingat Moderasi Admin"
-          : "Pengingat Cek Status Laporan",
+      await kirimNotifikasiLokalInstan({
+        title: isAdmin ? "Laporan Kehilangan Baru" : "Laporan Berhasil Dikirim",
         body: isAdmin
-          ? "Periksa antrean laporan barang hilang & temuan yang masih menunggu verifikasi."
-          : "Yuk cek perkembangan terbaru laporan barang kamu di aplikasi Temu Barang!",
-        seconds: 5,
+          ? "Ada laporan baru yang perlu diperiksa dan diverifikasi."
+          : "Laporan barang Anda telah diterima dan sedang menunggu verifikasi Admin.",
         channelId: isAdmin ? "laporan-baru" : "status-laporan",
         data: {
           type: isAdmin ? "new_report" : "report_update",
           ...(payloadId ? { reportId: payloadId } : {}),
         },
       });
-      setLastScheduledId(id);
-      Alert.alert(
-        "Notifikasi Dijadwalkan (5 Detik)",
-        `Notifikasi akan muncul dalam 5 detik.\nID: ${id ?? "-"}\nAnda dapat membatalkannya sebelum 5 detik berakhir.`
-      );
+      Alert.alert("Terkirim", "Notifikasi lokal instan telah dikirim.");
     } catch (err) {
       Alert.alert(
-        "Gagal Menjadwalkan",
-        err instanceof Error ? err.message : "Periksa izin notifikasi perangkat."
+        "Gagal",
+        err instanceof Error ? err.message : "Gagal mengirim notifikasi lokal."
       );
     } finally {
       setBusyLocal(false);
     }
   };
 
-  const handleBatalkanNotifikasi = async () => {
-    if (!lastScheduledId) {
-      Alert.alert("Tidak Ada Jadwal", "Belum ada notifikasi terjadwal yang aktif.");
-      return;
-    }
+  const handleNotifikasiTertunda = async () => {
+    setBusyLocal(true);
     try {
-      await batalkanNotifikasiTerjadwal(lastScheduledId);
-      const canceledId = lastScheduledId;
-      setLastScheduledId(null);
+      const id = await jadwalkanNotifikasiLokalTertunda({
+        title: "Pengingat Temu Barang UMM",
+        body: "Periksa pembaruan status verifikasi laporan Anda di aplikasi.",
+        seconds: 5,
+        channelId: "default",
+        data: {
+          type: "reminder",
+          ...(sampleReportId ? { reportId: sampleReportId } : {}),
+        },
+      });
+      setLastScheduledId(id);
       Alert.alert(
-        "Notifikasi Dibatalkan",
-        `Notifikasi terjadwal dengan ID:\n${canceledId}\nberhasil dibatalkan.`
+        "Dijadwalkan (5 Detik)",
+        "Notifikasi akan muncul dalam 5 detik."
       );
     } catch (err) {
       Alert.alert(
-        "Gagal Membatalkan",
-        err instanceof Error ? err.message : "Terjadi kesalahan saat membatalkan."
+        "Gagal Menjadwalkan",
+        err instanceof Error ? err.message : "Tidak dapat menjadwalkan notifikasi."
       );
+    } finally {
+      setBusyLocal(false);
     }
   };
 
-  const sampleJsonPayload = JSON.stringify(
-    isAdmin
-      ? {
-          type: "new_report",
-          reportId: sampleReportId || "<MASUKKAN_UUID_LAPORAN>",
-        }
-      : {
-          type: "report_update",
-          reportId: sampleReportId || "<MASUKKAN_UUID_LAPORAN>",
-        },
-    null,
-    2
-  );
-
-  const handleSalinPayload = async () => {
-    await Clipboard.setStringAsync(sampleJsonPayload);
-    Alert.alert("Payload Disalin", "JSON Data siap ditempel di expo.dev/notifications.");
+  const handleBatalkanTerjadwal = async () => {
+    if (!lastScheduledId) return;
+    setBusyLocal(true);
+    try {
+      await batalkanNotifikasiTerjadwal(lastScheduledId);
+      setLastScheduledId(null);
+      Alert.alert("Dibatalkan", "Notifikasi terjadwal berhasil dibatalkan.");
+    } catch (err) {
+      Alert.alert(
+        "Gagal Membatalkan",
+        err instanceof Error ? err.message : "Terjadi kesalahan."
+      );
+    } finally {
+      setBusyLocal(false);
+    }
   };
+
+  const filteredList =
+    filter === "Belum Dibaca"
+      ? notifications.filter((n) => !n.read)
+      : notifications;
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top"]}>
-      {/* Header */}
+      {/* Header Bersih */}
       <View
         style={{
           flexDirection: "row",
@@ -220,412 +241,426 @@ export default function NotifikasiScreen() {
           borderBottomColor: colors.borderLight,
         }}
       >
-        <Pressable
-          onPress={kembali}
-          hitSlop={8}
-          style={{
-            width: 38,
-            height: 38,
-            borderRadius: 19,
-            backgroundColor: colors.surfaceSecondary,
-            alignItems: "center",
-            justifyContent: "center",
-            borderWidth: 1,
-            borderColor: colors.borderLight,
-          }}
-        >
-          <Ionicons name="arrow-back" size={20} color={colors.primary} />
-        </Pressable>
-
-        <Text
-          style={{
-            fontSize: 17,
-            fontWeight: "800",
-            color: colors.textPrimary,
-            letterSpacing: -0.3,
-          }}
-        >
-          Pusat Notifikasi
-        </Text>
-
-        <View
-          style={{
-            backgroundColor: isAdmin ? colors.primary : colors.secondaryTint,
-            paddingHorizontal: 10,
-            paddingVertical: 4,
-            borderRadius: 9999,
-          }}
-        >
-          <Text
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <Pressable
+            onPress={kembali}
+            hitSlop={8}
             style={{
-              fontSize: 10,
-              fontWeight: "900",
-              color: isAdmin ? "#FFFFFF" : colors.primary,
+              width: 36,
+              height: 36,
+              borderRadius: 18,
+              backgroundColor: colors.surfaceSecondary,
+              alignItems: "center",
+              justifyContent: "center",
             }}
           >
-            {role.toUpperCase()}
-          </Text>
+            <Ionicons name="arrow-back" size={20} color={colors.primary} />
+          </Pressable>
+          <View>
+            <Text
+              style={{
+                fontSize: 17,
+                fontWeight: "800",
+                color: colors.textPrimary,
+              }}
+            >
+              Notifikasi
+            </Text>
+            <Text style={{ fontSize: 11, color: colors.textMuted }}>
+              {unreadCount > 0
+                ? `${unreadCount} belum dibaca`
+                : "Semua sudah dibaca"}
+            </Text>
+          </View>
+        </View>
+
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          {unreadCount > 0 && (
+            <Pressable
+              onPress={markAllAsRead}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 9999,
+                backgroundColor: colors.secondaryTint,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: "700",
+                  color: colors.primary,
+                }}
+              >
+                Tandai Dibaca
+              </Text>
+            </Pressable>
+          )}
+
+          <Pressable
+            onPress={() => setShowPushSettings((prev) => !prev)}
+            hitSlop={8}
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 18,
+              backgroundColor: showPushSettings
+                ? colors.primary
+                : colors.surfaceSecondary,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Ionicons
+              name="settings-outline"
+              size={18}
+              color={showPushSettings ? "#FFFFFF" : colors.textPrimary}
+            />
+          </Pressable>
         </View>
       </View>
 
-      <ScrollView
-        contentContainerStyle={{ padding: 16, paddingBottom: 50, gap: 16 }}
-        showsVerticalScrollIndicator={false}
+      {/* Filter Pills */}
+      <View
+        style={{
+          flexDirection: "row",
+          gap: 8,
+          paddingHorizontal: 16,
+          paddingVertical: 10,
+          backgroundColor: colors.surface,
+          borderBottomWidth: 1,
+          borderBottomColor: colors.borderLight,
+        }}
       >
-        {/* CARD 1: Pendaftaran Expo Push Token */}
-        <View
-          style={{
-            backgroundColor: colors.surface,
-            borderRadius: 20,
-            padding: 18,
-            borderWidth: 1,
-            borderColor: colors.borderLight,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 10 }}>
-            <Ionicons name="key-outline" size={20} color={colors.primary} />
-            <Text style={{ fontSize: 15, fontWeight: "800", color: colors.textPrimary }}>
-              1. Pendaftaran Expo Push Token
-            </Text>
-          </View>
+        {(["Semua", "Belum Dibaca"] as FilterNotif[]).map((tab) => {
+          const active = filter === tab;
+          return (
+            <Pressable
+              key={tab}
+              onPress={() => setFilter(tab)}
+              style={{
+                paddingHorizontal: 14,
+                paddingVertical: 7,
+                borderRadius: 9999,
+                backgroundColor: active ? colors.primary : colors.surfaceSecondary,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: "700",
+                  color: active ? "#FFFFFF" : colors.textSecondary,
+                }}
+              >
+                {tab === "Belum Dibaca" && unreadCount > 0
+                  ? `Belum Dibaca (${unreadCount})`
+                  : tab}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
 
-          <View style={{ gap: 6, marginBottom: 12 }}>
-            <Text style={{ fontSize: 12, color: colors.textSecondary }}>
-              Perangkat Fisik (`Device.isDevice`):{" "}
-              <Text style={{ fontWeight: "800", color: Device.isDevice ? colors.success : colors.danger }}>
-                {Device.isDevice ? "Ya (Valid)" : "Tidak (Emulator / Web)"}
-              </Text>
-            </Text>
-            <Text style={{ fontSize: 12, color: colors.textSecondary }}>
-              Status Izin OS:{" "}
-              <Text style={{ fontWeight: "800", color: colors.textPrimary }}>
-                {permissionStatus}
-              </Text>
-            </Text>
-            <Text style={{ fontSize: 12, color: colors.textSecondary }}>
-              Android Channel:{" "}
-              <Text style={{ fontWeight: "800", color: colors.textPrimary }}>
-                {Platform.OS === "android"
-                  ? "default, laporan-baru, status-laporan (MAX)"
-                  : `Platform ${Platform.OS}`}
-              </Text>
-            </Text>
-            <Text style={{ fontSize: 12, color: colors.textSecondary }}>
-              Project ID:{" "}
-              <Text style={{ fontWeight: "700", color: colors.textPrimary }}>
-                {projectId ?? "Default Expo Go / belum diatur di EAS"}
-              </Text>
-            </Text>
-            <Text style={{ fontSize: 12, color: colors.textSecondary }}>
-              Tersimpan di Supabase:{" "}
-              <Text style={{ fontWeight: "800", color: savedToSupabase ? colors.success : colors.textSecondary }}>
-                {savedToSupabase ? "Tersinkron ke push_tokens" : "Belum tersimpan"}
-              </Text>
-            </Text>
-          </View>
-
-          {tokenError && (
+      <ScrollView
+        contentContainerStyle={{ padding: 16, paddingBottom: 40, gap: 10 }}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={inboxLoading}
+            onRefresh={refreshInbox}
+            colors={[colors.primary]}
+            tintColor={colors.primary}
+          />
+        }
+      >
+        {/* Panel Pengaturan & Uji Push Notification (Collapsible untuk Demo Modul 6) */}
+        {showPushSettings && (
+          <View
+            style={{
+              backgroundColor: colors.surface,
+              borderRadius: 16,
+              padding: 14,
+              borderWidth: 1,
+              borderColor: colors.secondaryTintBorder,
+              gap: 10,
+              marginBottom: 4,
+            }}
+          >
             <View
               style={{
-                backgroundColor: "#FEF2F2",
-                borderColor: "#FECACA",
-                borderWidth: 1,
-                borderRadius: 12,
-                padding: 10,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: "800",
+                  color: colors.primary,
+                }}
+              >
+                Pengaturan &amp; Uji Push Notification
+              </Text>
+              <Text style={{ fontSize: 11, fontWeight: "700", color: colors.textMuted }}>
+                Izin: {permissionStatus}
+              </Text>
+            </View>
+
+            <Text style={{ fontSize: 11, color: colors.textSecondary }}>
+              Perangkat: {Device.isDevice ? "Fisik" : "Emulator/Web"} • Project ID:{" "}
+              {projectId ? "Terkonfigurasi" : "-"} • Token:{" "}
+              {savedToSupabase ? "Tersimpan" : expoPushToken ? "Lokal" : "Belum"}
+            </Text>
+
+            {tokenError ? (
+              <Text style={{ fontSize: 11, color: "#D97706" }}>{tokenError}</Text>
+            ) : null}
+
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <Pressable
+                onPress={handleDaftarToken}
+                disabled={registeringToken || Platform.OS === "web"}
+                style={{
+                  backgroundColor: colors.primary,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  borderRadius: 9999,
+                }}
+              >
+                {registeringToken ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={{ color: "#FFFFFF", fontSize: 11, fontWeight: "700" }}>
+                    Sinkronkan Token
+                  </Text>
+                )}
+              </Pressable>
+
+              {expoPushToken && (
+                <Pressable
+                  onPress={handleSalinToken}
+                  style={{
+                    backgroundColor: colors.secondaryTint,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 9999,
+                  }}
+                >
+                  <Text style={{ color: colors.primary, fontSize: 11, fontWeight: "700" }}>
+                    Salin Token
+                  </Text>
+                </Pressable>
+              )}
+
+              <Pressable
+                onPress={handleNotifikasiInstan}
+                disabled={busyLocal || Platform.OS === "web"}
+                style={{
+                  backgroundColor: colors.surfaceSecondary,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  borderRadius: 9999,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                }}
+              >
+                <Text style={{ color: colors.textPrimary, fontSize: 11, fontWeight: "700" }}>
+                  Uji Instan
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleNotifikasiTertunda}
+                disabled={busyLocal || Platform.OS === "web"}
+                style={{
+                  backgroundColor: colors.surfaceSecondary,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  borderRadius: 9999,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                }}
+              >
+                <Text style={{ color: colors.textPrimary, fontSize: 11, fontWeight: "700" }}>
+                  Uji 5 Detik
+                </Text>
+              </Pressable>
+
+              {lastScheduledId && (
+                <Pressable
+                  onPress={handleBatalkanTerjadwal}
+                  disabled={busyLocal}
+                  style={{
+                    backgroundColor: "#FEF2F2",
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 9999,
+                    borderWidth: 1,
+                    borderColor: "#FECACA",
+                  }}
+                >
+                  <Text style={{ color: "#DC2626", fontSize: 11, fontWeight: "700" }}>
+                    Batalkan
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          </View>
+        )}
+
+        {/* Daftar Inbox Notifikasi */}
+        {inboxLoading && filteredList.length === 0 ? (
+          <View style={{ paddingVertical: 48, alignItems: "center" }}>
+            <ActivityIndicator size="large" color={colors.primary} />
+            <Text style={{ marginTop: 10, fontSize: 13, color: colors.textMuted }}>
+              Memuat notifikasi...
+            </Text>
+          </View>
+        ) : filteredList.length === 0 ? (
+          <View
+            style={{
+              backgroundColor: colors.surface,
+              borderRadius: 18,
+              padding: 32,
+              alignItems: "center",
+              borderWidth: 1,
+              borderColor: colors.borderLight,
+              marginTop: 12,
+            }}
+          >
+            <View
+              style={{
+                width: 56,
+                height: 56,
+                borderRadius: 28,
+                backgroundColor: colors.secondaryTint,
+                alignItems: "center",
+                justifyContent: "center",
                 marginBottom: 12,
               }}
             >
-              <Text style={{ fontSize: 12, color: "#B91C1C", fontWeight: "600" }}>
-                {tokenError}
-              </Text>
+              <Ionicons
+                name="notifications-off-outline"
+                size={26}
+                color={colors.primary}
+              />
             </View>
-          )}
-
-          <View
-            style={{
-              backgroundColor: colors.surfaceSecondary,
-              borderRadius: 12,
-              padding: 12,
-              borderWidth: 1,
-              borderColor: colors.border,
-              marginBottom: 12,
-            }}
-          >
-            <Text style={{ fontSize: 11, fontWeight: "700", color: colors.textSecondary, marginBottom: 4 }}>
-              ExponentPushToken Perangkat Ini:
+            <Text
+              style={{
+                fontSize: 15,
+                fontWeight: "800",
+                color: colors.textPrimary,
+              }}
+            >
+              {filter === "Belum Dibaca"
+                ? "Tidak Ada Notifikasi Belum Dibaca"
+                : "Belum Ada Notifikasi"}
             </Text>
             <Text
-              selectable
               style={{
                 fontSize: 12,
-                fontWeight: "700",
-                color: expoPushToken ? colors.primary : colors.textMuted,
-              }}
-            >
-              {expoPushToken ?? "Belum ada token. Tekan tombol di bawah pada perangkat fisik."}
-            </Text>
-          </View>
-
-          <View style={{ flexDirection: "row", gap: 10 }}>
-            <Pressable
-              onPress={handleDaftarToken}
-              disabled={registeringToken}
-              style={{
-                flex: 1,
-                backgroundColor: colors.primary,
-                paddingVertical: 11,
-                borderRadius: 9999,
-                alignItems: "center",
-                justifyContent: "center",
-                flexDirection: "row",
-                gap: 6,
-              }}
-            >
-              {registeringToken ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <>
-                  <Ionicons name="refresh-outline" size={16} color="#FFFFFF" />
-                  <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 13 }}>
-                    Ambil Token
-                  </Text>
-                </>
-              )}
-            </Pressable>
-
-            <Pressable
-              onPress={handleSalinToken}
-              disabled={!expoPushToken}
-              style={{
-                backgroundColor: expoPushToken ? colors.secondaryTint : colors.surfaceSecondary,
-                borderWidth: 1,
-                borderColor: expoPushToken ? colors.secondaryTintBorder : colors.border,
-                paddingVertical: 11,
-                paddingHorizontal: 16,
-                borderRadius: 9999,
-                alignItems: "center",
-                justifyContent: "center",
-                flexDirection: "row",
-                gap: 6,
-              }}
-            >
-              <Ionicons
-                name="copy-outline"
-                size={16}
-                color={expoPushToken ? colors.primary : colors.textMuted}
-              />
-              <Text
-                style={{
-                  color: expoPushToken ? colors.primary : colors.textMuted,
-                  fontWeight: "800",
-                  fontSize: 13,
-                }}
-              >
-                Salin
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-
-        {/* CARD 2: Notifikasi Lokal & Terjadwal */}
-        <View
-          style={{
-            backgroundColor: colors.surface,
-            borderRadius: 20,
-            padding: 18,
-            borderWidth: 1,
-            borderColor: colors.borderLight,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 6 }}>
-            <Ionicons name="alarm-outline" size={20} color={colors.primary} />
-            <Text style={{ fontSize: 15, fontWeight: "800", color: colors.textPrimary }}>
-              2. Notifikasi Lokal &amp; Terjadwal
-            </Text>
-          </View>
-          <Text style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 14 }}>
-            Uji notifikasi lokal instan, pengingat tertunda 5 detik, dan pembatalan berdasarkan notificationId.
-          </Text>
-
-          <View style={{ gap: 10 }}>
-            <Pressable
-              onPress={handleNotifikasiInstan}
-              disabled={busyLocal}
-              style={{
-                backgroundColor: colors.primary,
-                paddingVertical: 12,
-                borderRadius: 9999,
-                alignItems: "center",
-                justifyContent: "center",
-                flexDirection: "row",
-                gap: 8,
-              }}
-            >
-              <Ionicons name="flash-outline" size={17} color="#FFFFFF" />
-              <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 13 }}>
-                Kirim Notifikasi Lokal Instan
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={handleJadwalkanNotifikasi}
-              disabled={busyLocal}
-              style={{
-                backgroundColor: colors.secondaryTint,
-                borderWidth: 1,
-                borderColor: colors.secondaryTintBorder,
-                paddingVertical: 12,
-                borderRadius: 9999,
-                alignItems: "center",
-                justifyContent: "center",
-                flexDirection: "row",
-                gap: 8,
-              }}
-            >
-              <Ionicons name="time-outline" size={17} color={colors.primary} />
-              <Text style={{ color: colors.primary, fontWeight: "800", fontSize: 13 }}>
-                Jadwalkan Pengingat (5 Detik)
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={handleBatalkanNotifikasi}
-              disabled={!lastScheduledId}
-              style={{
-                backgroundColor: lastScheduledId ? "#FEF2F2" : colors.surfaceSecondary,
-                borderWidth: 1,
-                borderColor: lastScheduledId ? "#FECACA" : colors.border,
-                paddingVertical: 12,
-                borderRadius: 9999,
-                alignItems: "center",
-                justifyContent: "center",
-                flexDirection: "row",
-                gap: 8,
-              }}
-            >
-              <Ionicons
-                name="close-circle-outline"
-                size={17}
-                color={lastScheduledId ? "#DC2626" : colors.textMuted}
-              />
-              <Text
-                style={{
-                  color: lastScheduledId ? "#DC2626" : colors.textMuted,
-                  fontWeight: "800",
-                  fontSize: 13,
-                }}
-              >
-                Batalkan Notifikasi Terjadwal
-              </Text>
-            </Pressable>
-          </View>
-
-          {lastScheduledId && (
-            <Text
-              style={{
-                fontSize: 11,
-                color: colors.textSecondary,
-                marginTop: 10,
+                color: colors.textMuted,
                 textAlign: "center",
+                marginTop: 4,
               }}
             >
-              ID Terjadwal Aktif: {lastScheduledId}
-            </Text>
-          )}
-        </View>
-
-        {/* CARD 3: Panduan Uji Remote Push (Expo Push Tool) */}
-        <View
-          style={{
-            backgroundColor: colors.surface,
-            borderRadius: 20,
-            padding: 18,
-            borderWidth: 1,
-            borderColor: colors.borderLight,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 6 }}>
-            <Ionicons name="cloud-upload-outline" size={20} color={colors.primary} />
-            <Text style={{ fontSize: 15, fontWeight: "800", color: colors.textPrimary }}>
-              3. Pengujian Remote Push (Expo Push Tool)
+              {isAdmin
+                ? "Laporan baru dari pengguna akan muncul otomatis di sini."
+                : "Pembaruan status laporan Anda akan muncul otomatis di sini."}
             </Text>
           </View>
-          <Text style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 10 }}>
-            Buka https://expo.dev/notifications, tempel ExponentPushToken di atas, lalu gunakan contoh Data (JSON) sesuai role {role.toUpperCase()} berikut:
-          </Text>
+        ) : (
+          filteredList.map((item) => {
+            const icon = getNotifIcon(item);
+            return (
+              <Pressable
+                key={item.id}
+                onPress={() => handleTapNotifikasi(item)}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "flex-start",
+                  gap: 12,
+                  backgroundColor: item.read ? colors.surface : "#FFF9FA",
+                  borderRadius: 16,
+                  padding: 14,
+                  borderWidth: 1,
+                  borderColor: item.read
+                    ? colors.borderLight
+                    : colors.secondaryTintBorder,
+                }}
+              >
+                <View
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 20,
+                    backgroundColor: icon.bg,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Ionicons name={icon.name} size={20} color={icon.color} />
+                </View>
 
-          <View
-            style={{
-              backgroundColor: "#111827",
-              borderRadius: 12,
-              padding: 12,
-              marginBottom: 10,
-            }}
-          >
-            <Text style={{ fontSize: 12, color: "#F9FAFB", fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace" }}>
-              {sampleJsonPayload}
-            </Text>
-          </View>
+                <View style={{ flex: 1 }}>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={{
+                        flex: 1,
+                        fontSize: 13,
+                        fontWeight: item.read ? "700" : "800",
+                        color: colors.textPrimary,
+                      }}
+                    >
+                      {item.title}
+                    </Text>
+                    {!item.read && (
+                      <View
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: 4,
+                          backgroundColor: colors.primary,
+                        }}
+                      />
+                    )}
+                  </View>
 
-          <Pressable
-            onPress={handleSalinPayload}
-            style={{
-              backgroundColor: colors.secondaryTint,
-              borderWidth: 1,
-              borderColor: colors.secondaryTintBorder,
-              paddingVertical: 10,
-              borderRadius: 9999,
-              alignItems: "center",
-              justifyContent: "center",
-              flexDirection: "row",
-              gap: 6,
-            }}
-          >
-            <Ionicons name="copy-outline" size={15} color={colors.primary} />
-            <Text style={{ color: colors.primary, fontWeight: "800", fontSize: 13 }}>
-              Salin Payload JSON ({role.toUpperCase()})
-            </Text>
-          </Pressable>
-        </View>
+                  <Text
+                    numberOfLines={2}
+                    style={{
+                      fontSize: 12,
+                      color: colors.textSecondary,
+                      marginTop: 3,
+                      lineHeight: 17,
+                    }}
+                  >
+                    {item.body}
+                  </Text>
 
-        {/* CARD 4: Log Notifikasi Terakhir (Foreground / Background / Cold-Start) */}
-        <View
-          style={{
-            backgroundColor: colors.surface,
-            borderRadius: 20,
-            padding: 18,
-            borderWidth: 1,
-            borderColor: colors.borderLight,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 8 }}>
-            <Ionicons name="pulse-outline" size={20} color={colors.primary} />
-            <Text style={{ fontSize: 15, fontWeight: "800", color: colors.textPrimary }}>
-              4. Log Penerima Notifikasi Terakhir
-            </Text>
-          </View>
-
-          {lastNotification ? (
-            <View style={{ gap: 4 }}>
-              <Text style={{ fontSize: 12, fontWeight: "800", color: colors.primary }}>
-                Sumber: {lastNotification.source.toUpperCase()} ({lastNotification.receivedAt})
-              </Text>
-              <Text style={{ fontSize: 13, fontWeight: "800", color: colors.textPrimary }}>
-                {lastNotification.title}
-              </Text>
-              <Text style={{ fontSize: 12, color: colors.textSecondary }}>
-                {lastNotification.body}
-              </Text>
-              <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 4 }}>
-                Payload: {JSON.stringify(lastNotification.data)}
-              </Text>
-            </View>
-          ) : (
-            <Text style={{ fontSize: 12, color: colors.textSecondary }}>
-              Belum ada notifikasi yang diterima atau diketuk pada sesi ini.
-            </Text>
-          )}
-        </View>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      color: colors.textMuted,
+                      marginTop: 6,
+                    }}
+                  >
+                    {formatWaktuRelatif(item.createdAt)}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })
+        )}
       </ScrollView>
     </SafeAreaView>
   );

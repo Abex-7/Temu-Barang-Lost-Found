@@ -76,7 +76,7 @@ export default function NotifikasiScreen() {
       router.replace(isAdmin ? ("/admin" as any) : "/");
     }
   };
-
+  // Pendaftaran Token
   const handleDaftarToken = async () => {
     const res = await registerToken();
     if (res.token) {

@@ -1,3 +1,4 @@
+import { supabase } from "@/lib/supabase";
 import React, {
   createContext,
   useContext,
@@ -13,10 +14,11 @@ import { useRouter } from "expo-router";
 import { useAuth } from "./AuthContext";
 import {
   configureNotificationHandler,
-  registerForPushNotificationsAsync,
-  resolveNotificationRoute,
+  kirimNotifikasiLokalInstan,
   NotificationPayloadData,
   PushRegistrationResult,
+  registerForPushNotificationsAsync,
+  resolveNotificationRoute,
 } from "../services/notificationService";
 
 // Konfigurasi handler foreground sekali di tingkat modul (Modul 6)
@@ -103,6 +105,49 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     registerToken();
   }, [authLoading, user?.id, role, registerToken]);
 
+  
+  useEffect(() => {
+    if (!user?.id || Platform.OS === "web") return;
+
+    const channel = supabase
+      .channel(`notiftouser-${user.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "barang",
+          filter: `user_id=eq.${user.id}`,
+        },
+        (payload) => {
+          const baru = payload.new as {
+            id?: string;
+            nama?: string;
+            status_verifikasi?: string;
+          };
+          const lama = payload.old as { status_verifikasi?: string };
+          if (
+            baru?.status_verifikasi &&
+            baru.status_verifikasi !== lama?.status_verifikasi
+          ) {
+            kirimNotifikasiLokalInstan({
+              title: `Status Laporan: ${baru.status_verifikasi}`,
+              body: `Laporan "${baru.nama ?? "Barang"}" kini berstatus ${baru.status_verifikasi} oleh Admin.`,
+              channelId: "status-laporan",
+              data: { type: "report_update", reportId: baru.id },
+            }).catch(() => {});
+          }
+        },
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [user?.id]);
+
+
+  
   // Eksekusi navigasi dari notifikasi HANYA setelah session & role pengguna diketahui
   useEffect(() => {
     if (!pendingResponse || authLoading || !user) return;
@@ -146,8 +191,8 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     if (Platform.OS === "web") return;
 
     let isMounted = true;
-
-    // 1. Cold-Start: cek apakah aplikasi dibuka dari ketukan notifikasi saat mati
+    // Penerima & Perutean
+    // 1. Cold-Start: cek apakah aplikasi dibuka dari ketukan notifikasi 
     Notifications.getLastNotificationResponseAsync()
       .then((response) => {
         if (!isMounted || !response) return;

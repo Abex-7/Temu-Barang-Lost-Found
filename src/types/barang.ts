@@ -12,6 +12,9 @@ export type StatusVerifikasi =
 // Role pengguna terverifikasi dari tabel public.profiles di Supabase
 export type UserRole = "admin" | "user";
 
+// Status perlindungan privasi foto dokumen (Privacy-Aware Document Image Protection)
+export type PrivacyStatus = "public" | "processing" | "protected" | "failed";
+
 export interface UserProfile {
   id: string;
   email: string | null;
@@ -30,8 +33,14 @@ export interface Barang {
   status: StatusBarang;
   status_verifikasi?: StatusVerifikasi;
   catatan_admin?: string | null;
-  gambar?: string;                  // URL gambar barang
+  gambar?: string | null;           // URL gambar publik atau sanitized preview
   kontak?: string;                  // Pos satpam / kontak pelapor
+  is_private?: boolean;             // true jika foto mengandung dokumen privat
+  private_image_path?: string | null; // Path objek foto asli di bucket privat 'barang-private'
+  privacy_status?: PrivacyStatus;   // Status pemrosesan OCR & selective redaction
+  detected_pii_types?: string[];    // Kategori PII yang terdeteksi (misal: NIK, NIM, TELEPON)
+  redaction_count?: number;         // Jumlah area sensitif yang disamarkan
+  privacy_error?: string | null;    // Pesan error jika OCR/blur gagal
   created_at?: string;              // Timestamp pembuatan
   updated_at?: string;              // Timestamp pembaruan terakhir
 }

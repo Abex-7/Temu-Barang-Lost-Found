@@ -363,7 +363,6 @@ export const styles = StyleSheet.create({
   gambar: {
     width: "100%",
     height: "100%",
-    resizeMode: "cover",
   },
   // Floating pill status overlay
   pill: {
@@ -547,7 +546,6 @@ export const styles = StyleSheet.create({
   detailGambar: {
     width: "100%",
     height: "100%",
-    resizeMode: "cover",
   },
   detailFloatingTopBar: {
     position: "absolute",

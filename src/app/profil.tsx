@@ -6,9 +6,9 @@ import {
   Pressable,
   Alert,
   ActivityIndicator,
-  Image,
   Platform,
 } from "react-native";
+import CachedBarangImage from "../components/CachedBarangImage";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -85,7 +85,19 @@ export default function Profil() {
     }
   };
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
+    if (Platform.OS === "web") {
+      const yakin =
+        typeof window !== "undefined"
+          ? window.confirm("Apakah Anda yakin ingin mengakhiri sesi dan keluar dari aplikasi?")
+          : true;
+      if (yakin) {
+        await signOut();
+        router.replace("/login" as any);
+      }
+      return;
+    }
+
     Alert.alert(
       "Konfirmasi Keluar",
       "Apakah Anda yakin ingin mengakhiri sesi autentikasi dan keluar dari aplikasi?",
@@ -544,21 +556,25 @@ export default function Profil() {
                     }),
                   }}
                 >
-                  <Image
-                    source={{
-                      uri: getGambarBarang(
-                        item.gambar,
-                        item.nama,
-                        item.kategori
-                      ),
-                    }}
+                  <View
                     style={{
                       width: 52,
                       height: 52,
                       borderRadius: 14,
                       backgroundColor: colors.surfaceSecondary,
+                      overflow: "hidden",
                     }}
-                  />
+                  >
+                    <CachedBarangImage
+                      uri={getGambarBarang(
+                        item.gambar,
+                        item.nama,
+                        item.kategori
+                      )}
+                      label={item.nama}
+                      style={{ width: "100%", height: "100%" }}
+                    />
+                  </View>
                   <View style={{ flex: 1 }}>
                     <Text
                       style={{

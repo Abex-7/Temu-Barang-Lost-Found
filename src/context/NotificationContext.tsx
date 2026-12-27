@@ -1,28 +1,31 @@
-import React, {
+import { supabase } from "@/lib/supabase";
+import * as Notifications from "expo-notifications";
+import { useRouter } from "expo-router";
+import {
   createContext,
+  ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useRef,
   useState,
-  useCallback,
-  ReactNode,
 } from "react";
-import { Platform } from "react-native";
-import * as Notifications from "expo-notifications";
-import { useRouter } from "expo-router";
-import { useAuth } from "./AuthContext";
+import { Alert, Platform } from "react-native";
 import {
   configureNotificationHandler,
-  registerForPushNotificationsAsync,
-  resolveNotificationRoute,
+  kirimNotifikasiLokalInstan,
   NotificationPayloadData,
   PushRegistrationResult,
+  registerForPushNotificationsAsync,
+  resolveNotificationRoute,
 } from "../services/notificationService";
 import {
   muatBarangAdmin,
   muatLaporanPengguna,
 } from "../services/barangService";
 import { Barang, StatusVerifikasi } from "../types/barang";
+
+import { useAuth } from "./AuthContext";
 
 // Konfigurasi handler foreground sekali di tingkat modul (Modul 6)
 configureNotificationHandler();
@@ -95,7 +98,8 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   const { user, role, loading: authLoading } = useAuth();
 
   const [expoPushToken, setExpoPushToken] = useState<string | null>(null);
-  const [permissionStatus, setPermissionStatus] = useState<string>("undetermined");
+  const [permissionStatus, setPermissionStatus] =
+    useState<string>("undetermined");
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [savedToSupabase, setSavedToSupabase] = useState<boolean>(false);
   const [registeringToken, setRegisteringToken] = useState<boolean>(false);
@@ -195,25 +199,66 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
 
   const handledResponseIdsRef = useRef<Set<string>>(new Set());
 
-  const registerToken = useCallback(async (): Promise<PushRegistrationResult> => {
-    setRegisteringToken(true);
-    try {
-      const result = await registerForPushNotificationsAsync(user?.id, role);
-      setExpoPushToken(result.token);
-      setPermissionStatus(result.permissionStatus);
-      setTokenError(result.error ?? null);
-      setSavedToSupabase(result.savedToSupabase);
-      return result;
-    } finally {
-      setRegisteringToken(false);
-    }
-  }, [user?.id, role]);
+  const registerToken =
+    useCallback(async (): Promise<PushRegistrationResult> => {
+      setRegisteringToken(true);
+      try {
+        const result = await registerForPushNotificationsAsync(user?.id, role);
+        setExpoPushToken(result.token);
+        setPermissionStatus(result.permissionStatus);
+        setTokenError(result.error ?? null);
+        setSavedToSupabase(result.savedToSupabase);
+        return result;
+      } finally {
+        setRegisteringToken(false);
+      }
+    }, [user?.id, role]);
 
   // Otomatis daftarkan / sinkronkan push token ke Supabase saat user login & role diketahui
   useEffect(() => {
     if (authLoading || !user || Platform.OS === "web") return;
     registerToken();
   }, [authLoading, user?.id, role, registerToken]);
+  
+  useEffect(() => {
+    if (!user?.id || Platform.OS === "web") return;
+
+    const channel = supabase
+      .channel(`notif-user-${user.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "barang",
+          filter: `user_id=eq.${user.id}`,
+        },
+        (payload) => {
+          const baru = payload.new as {
+            id?: string;
+            nama?: string;
+            status_verifikasi?: string;
+          };
+          const lama = payload.old as { status_verifikasi?: string };
+          if (
+            baru?.status_verifikasi &&
+            baru.status_verifikasi !== lama?.status_verifikasi
+          ) {
+            kirimNotifikasiLokalInstan({
+              title: `Status Laporan: ${baru.status_verifikasi}`,
+              body: `Laporan "${baru.nama ?? "Barang"}" kini berstatus ${baru.status_verifikasi} oleh Admin.`,
+              channelId: "status-laporan",
+              data: { type: "report_update", reportId: baru.id },
+            }).catch(() => {});
+          }
+        },
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [user?.id]);
 
   // Eksekusi navigasi dari notifikasi HANYA setelah session & role pengguna diketahui
   useEffect(() => {
@@ -306,7 +351,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         if (!handledResponseIdsRef.current.has(reqId)) {
           setPendingResponse({ response, source: "background_tap" });
         }
-      }
+      },
     );
 
     // Pembersihan listener agar tidak terjadi duplikasi / memory leak

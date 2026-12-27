@@ -1,26 +1,25 @@
-import React from "react";
-import { View, Text, Image, Pressable } from "react-native";
+import React, { memo, useCallback } from "react";
+import { View, Text, Pressable } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { styles, colors } from "../styles/styles";
 import { Barang } from "../types/barang";
 import { getGambarBarang } from "../services/barangService";
+import CachedBarangImage from "./CachedBarangImage";
 
 interface BarangCardProps {
   barang: Barang;
   disimpan: boolean;
-  onPress: () => void;
-  onToggleSimpan: () => void;
+  onPress: (id: string) => void;
+  onToggleSimpan: (id: string) => void;
   fullWidth?: boolean;
 }
 
 /**
  * BarangCard - Mengadopsi tata letak DoorDash Store/Item Card:
- * - Rasio aspek gambar 16:9 yang sinematik & bersih
- * - Floating status badge di sudut kiri atas
- * - Floating action button bookmark / simpan di sudut kanan atas
- * - Tipografi hierarkis tebal dengan pemisah titik (dot separator)
+ * - Menggunakan expo-image (CachedBarangImage) dengan cachePolicy="memory-disk"
+ * - Dibungkus React.memo untuk mencegah re-render item yang tidak berubah saat scroll
  */
-export default function BarangCard({
+function BarangCard({
   barang,
   disimpan,
   onPress,
@@ -29,21 +28,28 @@ export default function BarangCard({
 }: BarangCardProps) {
   const isDitemukan = barang.status === "Ditemukan";
 
+  const handlePress = useCallback(() => {
+    onPress(barang.id);
+  }, [onPress, barang.id]);
+
+  const handleToggleSimpan = useCallback(() => {
+    onToggleSimpan(barang.id);
+  }, [onToggleSimpan, barang.id]);
+
   return (
     <Pressable
       style={[styles.card, fullWidth && styles.cardVertical]}
-      onPress={onPress}
+      onPress={handlePress}
       android_ripple={{ color: "rgba(88, 24, 37, 0.08)" }}
     >
       <View style={[styles.gambarWrap, fullWidth && styles.gambarWrapVertical]}>
-        <Image
-          source={{
-            uri: getGambarBarang(barang.gambar, barang.nama, barang.kategori),
-          }}
+        <CachedBarangImage
+          uri={getGambarBarang(barang.gambar, barang.nama, barang.kategori)}
+          label={barang.nama}
           style={styles.gambar}
         />
 
-        {/* Floating Status Pill Overlay (DoorDash Delivery/Tag Style) */}
+        {/* Floating Status Pill Overlay */}
         <View
           style={[
             styles.pill,
@@ -70,7 +76,7 @@ export default function BarangCard({
         {/* Floating Heart / Bookmark Button */}
         <Pressable
           style={styles.hati}
-          onPress={onToggleSimpan}
+          onPress={handleToggleSimpan}
           hitSlop={8}
         >
           <Ionicons
@@ -108,3 +114,5 @@ export default function BarangCard({
     </Pressable>
   );
 }
+
+export default memo(BarangCard);

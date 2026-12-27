@@ -1,6 +1,7 @@
 import { Barang, StatusBarang, StatusVerifikasi } from "../types/barang";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
 import { daftarBarang as fallbackBarang } from "../data/barang";
+import { optimizeImageForUpload } from "../utils/imageOptimizer";
 
 export interface FilterBarangParams {
   status?: "Semua" | StatusBarang;
@@ -403,37 +404,45 @@ export async function uploadGambarBarang(
     return trimmed;
   }
 
-  const response = await fetch(trimmed);
+  // 1. Optimasi gambar di sisi klien (resize proporsional <= 1080px + kompresi JPEG 0.75)
+  const optimized = await optimizeImageForUpload(trimmed);
+
+  const response = await fetch(optimized.uri);
   if (!response.ok) {
-    throw new Error("Gagal membaca file foto lokal untuk diunggah.");
+    throw new Error("Gagal membaca file foto hasil optimasi untuk diunggah.");
   }
 
   const arrayBuffer = await response.arrayBuffer();
-  const lower = trimmed.toLowerCase();
-  const ext = lower.includes(".png")
-    ? "png"
-    : lower.includes(".webp")
-    ? "webp"
-    : "jpg";
-  const contentType =
-    ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
-
   const folder = userId || "anonymous";
   const fileName = `${folder}/${Date.now()}-${Math.random()
     .toString(36)
-    .slice(2, 8)}.${ext}`;
+    .slice(2, 8)}.${optimized.extension}`;
 
+  const uploadStartMs = Date.now();
   const { error: uploadError } = await supabase.storage
     .from(STORAGE_BUCKET_BARANG)
     .upload(fileName, arrayBuffer, {
-      contentType,
+      contentType: optimized.contentType,
+      cacheControl: "31536000",
       upsert: false,
     });
+  const uploadTimeMs = Date.now() - uploadStartMs;
 
   if (uploadError) {
     throw new Error(
       `Gagal mengunggah foto ke Supabase Storage (${uploadError.message}). Pastikan migrasi 03_storage_and_public_image_urls.sql sudah dijalankan.`
     );
+  }
+
+  if (__DEV__) {
+    console.log("[MEDIA_BENCHMARK]", {
+      originalSizeKB: optimized.originalSizeKB,
+      compressedSizeKB: optimized.compressedSizeKB,
+      reductionPercent: optimized.reductionPercent,
+      compressionTimeMs: optimized.compressionTimeMs,
+      uploadTimeMs,
+      finalDimensions: optimized.finalDimensions,
+    });
   }
 
   const { data: publicUrlData } = supabase.storage

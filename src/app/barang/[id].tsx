@@ -3,13 +3,13 @@ import {
   View,
   Text,
   TextInput,
-  Image,
   ScrollView,
   Pressable,
   Alert,
   ActivityIndicator,
   Share,
 } from "react-native";
+import CachedBarangImage from "../../components/CachedBarangImage";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import Loading from "../../components/Loading";
@@ -248,14 +248,9 @@ export default function DetailBarang() {
       >
         {/* 1. Large Hero Image with Floating Controls */}
         <View style={styles.detailHeroContainer}>
-          <Image
-            source={{
-              uri: getGambarBarang(
-                barang.gambar,
-                barang.nama,
-                barang.kategori
-              ),
-            }}
+          <CachedBarangImage
+            uri={getGambarBarang(barang.gambar, barang.nama, barang.kategori)}
+            label={barang.nama}
             style={styles.detailGambar}
           />
 

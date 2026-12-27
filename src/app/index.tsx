@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
   View,
   Text,
@@ -157,17 +157,47 @@ export default function Index() {
     }
   };
 
-  const bukaDetail = (id: string) => {
-    router.push({ pathname: "/barang/[id]", params: { id } });
-  };
+  const bukaDetail = useCallback(
+    (id: string) => {
+      router.push({ pathname: "/barang/[id]", params: { id } });
+    },
+    [router]
+  );
 
-  const toggleSimpan = (id: string) => {
+  const toggleSimpan = useCallback((id: string) => {
     setDisimpan((sebelumnya) =>
       sebelumnya.includes(id)
         ? sebelumnya.filter((item) => item !== id)
         : [...sebelumnya, id]
     );
-  };
+  }, []);
+
+  const keyExtractor = useCallback((item: Barang) => item.id, []);
+
+  const itemWrapperStyle = useMemo(
+    () => ({
+      flex: 1 / numColumns,
+      maxWidth: `${100 / numColumns}%` as `${number}%`,
+      paddingHorizontal: numColumns > 1 ? 6 : 0,
+      marginBottom: 14,
+    }),
+    [numColumns]
+  );
+
+  const renderBarangItem = useCallback(
+    ({ item }: { item: Barang }) => (
+      <View style={itemWrapperStyle}>
+        <BarangCard
+          barang={item}
+          fullWidth
+          disimpan={disimpan.includes(item.id)}
+          onPress={bukaDetail}
+          onToggleSimpan={toggleSimpan}
+        />
+      </View>
+    ),
+    [itemWrapperStyle, disimpan, bukaDetail, toggleSimpan]
+  );
 
   const laporBarang = () => {
     router.push("/barang/tambah");
@@ -345,7 +375,7 @@ export default function Index() {
         <FlatList
           key={`feed-cols-${numColumns}`}
           data={items}
-          keyExtractor={(item) => item.id}
+          keyExtractor={keyExtractor}
           numColumns={numColumns}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
@@ -357,9 +387,10 @@ export default function Index() {
             numColumns > 1 ? { justifyContent: "flex-start" } : undefined
           }
           initialNumToRender={8}
-          maxToRenderPerBatch={10}
-          windowSize={7}
-          removeClippedSubviews={Platform.OS !== "web"}
+          maxToRenderPerBatch={6}
+          windowSize={5}
+          updateCellsBatchingPeriod={50}
+          removeClippedSubviews={Platform.OS === "android"}
           onEndReached={muatLebihBanyak}
           onEndReachedThreshold={0.4}
           refreshControl={
@@ -403,24 +434,7 @@ export default function Index() {
               </View>
             ) : undefined
           }
-          renderItem={({ item }) => (
-            <View
-              style={{
-                flex: 1 / numColumns,
-                maxWidth: `${100 / numColumns}%`,
-                paddingHorizontal: numColumns > 1 ? 6 : 0,
-                marginBottom: 14,
-              }}
-            >
-              <BarangCard
-                barang={item}
-                fullWidth
-                disimpan={disimpan.includes(item.id)}
-                onPress={() => bukaDetail(item.id)}
-                onToggleSimpan={() => toggleSimpan(item.id)}
-              />
-            </View>
-          )}
+          renderItem={renderBarangItem}
           ListEmptyComponent={
             <View style={styles.emptyContainer}>
               <View style={styles.emptyIconWrap}>

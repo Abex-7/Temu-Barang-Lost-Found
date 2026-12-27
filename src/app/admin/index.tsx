@@ -5,11 +5,11 @@ import {
   FlatList,
   ScrollView,
   Pressable,
-  Image,
   RefreshControl,
   ActivityIndicator,
   Platform,
 } from "react-native";
+import AdminLaporanItem from "../../components/AdminLaporanItem";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -21,7 +21,6 @@ import { useAuth } from "../../context/AuthContext";
 import {
   muatBarangAdmin,
   muatRingkasanVerifikasiAdmin,
-  getGambarBarang,
   RingkasanVerifikasiAdmin,
 } from "../../services/barangService";
 import { Barang, StatusBarang, StatusVerifikasi } from "../../types/barang";
@@ -193,6 +192,25 @@ export default function AdminDashboardScreen() {
       setLoadingMore(false);
     }
   };
+
+  const bukaDetail = useCallback(
+    (id: string) => {
+      router.push({
+        pathname: "/barang/[id]",
+        params: { id },
+      });
+    },
+    [router]
+  );
+
+  const keyExtractor = useCallback((item: Barang) => item.id, []);
+
+  const renderAdminItem = useCallback(
+    ({ item }: { item: Barang }) => (
+      <AdminLaporanItem item={item} onPress={bukaDetail} />
+    ),
+    [bukaDetail]
+  );
 
   if (authLoading || !isAdmin) {
     return (
@@ -380,9 +398,14 @@ export default function AdminDashboardScreen() {
       ) : (
         <FlatList
           data={items}
-          keyExtractor={(item) => item.id}
+          keyExtractor={keyExtractor}
           contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
           showsVerticalScrollIndicator={false}
+          initialNumToRender={8}
+          maxToRenderPerBatch={6}
+          windowSize={5}
+          updateCellsBatchingPeriod={50}
+          removeClippedSubviews={Platform.OS === "android"}
           onEndReached={muatLebihBanyak}
           onEndReachedThreshold={0.4}
           refreshControl={
@@ -416,167 +439,7 @@ export default function AdminDashboardScreen() {
               </Text>
             </View>
           }
-          renderItem={({ item }) => {
-            const isDitemukan = item.status === "Ditemukan";
-            const verifStatus: StatusVerifikasi =
-              item.status_verifikasi ?? "Menunggu";
-            const badge = getVerifikasiBadgeStyle(verifStatus);
-
-            return (
-              <Pressable
-                onPress={() =>
-                  router.push({
-                    pathname: "/barang/[id]",
-                    params: { id: item.id },
-                  })
-                }
-                style={{
-                  backgroundColor: colors.surface,
-                  borderRadius: 18,
-                  padding: 12,
-                  marginBottom: 12,
-                  borderWidth: 1,
-                  borderColor: colors.borderLight,
-                  flexDirection: "row",
-                  gap: 12,
-                  ...Platform.select({
-                    ios: {
-                      shadowColor: "#000",
-                      shadowOffset: { width: 0, height: 2 },
-                      shadowOpacity: 0.04,
-                      shadowRadius: 6,
-                    },
-                    android: { elevation: 1 },
-                  }),
-                }}
-              >
-                <Image
-                  source={{
-                    uri: getGambarBarang(item.gambar, item.nama, item.kategori),
-                  }}
-                  style={{
-                    width: 72,
-                    height: 72,
-                    borderRadius: 14,
-                    backgroundColor: colors.surfaceSecondary,
-                  }}
-                />
-
-                <View style={{ flex: 1, justifyContent: "space-between" }}>
-                  <View>
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 6,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          flex: 1,
-                          fontSize: 14,
-                          fontWeight: "800",
-                          color: colors.textPrimary,
-                        }}
-                        numberOfLines={1}
-                      >
-                        {item.nama}
-                      </Text>
-                      <View
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 3,
-                          backgroundColor: badge.bg,
-                          borderColor: badge.border,
-                          borderWidth: 1,
-                          paddingHorizontal: 8,
-                          paddingVertical: 2,
-                          borderRadius: 9999,
-                        }}
-                      >
-                        <Ionicons name={badge.icon} size={11} color={badge.text} />
-                        <Text
-                          style={{
-                            fontSize: 10,
-                            fontWeight: "800",
-                            color: badge.text,
-                          }}
-                        >
-                          {verifStatus}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        color: colors.textSecondary,
-                        marginTop: 3,
-                      }}
-                      numberOfLines={1}
-                    >
-                      {item.lokasi} • {item.kategori}
-                    </Text>
-                  </View>
-
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      marginTop: 8,
-                    }}
-                  >
-                    <View
-                      style={{
-                        paddingHorizontal: 8,
-                        paddingVertical: 2,
-                        borderRadius: 9999,
-                        backgroundColor: isDitemukan
-                          ? colors.statusFoundBg
-                          : colors.statusLostBg,
-                        borderWidth: 1,
-                        borderColor: isDitemukan
-                          ? colors.statusFoundBorder
-                          : colors.statusLostBorder,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          fontSize: 10,
-                          fontWeight: "800",
-                          color: isDitemukan
-                            ? colors.statusFoundText
-                            : colors.statusLostText,
-                        }}
-                      >
-                        {isDitemukan ? "PENEMUAN" : "KEHILANGAN"}
-                      </Text>
-                    </View>
-
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                      <Text
-                        style={{
-                          fontSize: 12,
-                          fontWeight: "700",
-                          color: colors.primary,
-                        }}
-                      >
-                        Periksa &amp; Verifikasi
-                      </Text>
-                      <Ionicons
-                        name="chevron-forward"
-                        size={14}
-                        color={colors.primary}
-                      />
-                    </View>
-                  </View>
-                </View>
-              </Pressable>
-            );
-          }}
+          renderItem={renderAdminItem}
           ListEmptyComponent={
             <View style={styles.emptyContainer}>
               <View style={styles.emptyIconWrap}>

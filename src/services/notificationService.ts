@@ -1,8 +1,8 @@
-import { Platform } from "react-native";
+import Constants from "expo-constants";
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
-import Constants from "expo-constants";
-import { supabase, isSupabaseConfigured } from "../lib/supabase";
+import { Platform } from "react-native";
+import { isSupabaseConfigured, supabase } from "../lib/supabase";
 import { Barang, UserRole } from "../types/barang";
 
 export type NotificationPayloadType =
@@ -70,7 +70,8 @@ export async function setupAndroidNotificationChannels(): Promise<void> {
 
   await Notifications.setNotificationChannelAsync("laporan-baru", {
     name: "Laporan Baru (Admin)",
-    description: "Notifikasi khusus Admin saat ada laporan kehilangan/penemuan baru.",
+    description:
+      "Notifikasi khusus Admin saat ada laporan kehilangan/penemuan baru.",
     importance: Notifications.AndroidImportance.MAX,
     vibrationPattern: [0, 250, 250, 250],
     lightColor: "#581825",
@@ -79,7 +80,8 @@ export async function setupAndroidNotificationChannels(): Promise<void> {
 
   await Notifications.setNotificationChannelAsync("status-laporan", {
     name: "Pembaruan Status Laporan (User)",
-    description: "Notifikasi khusus User saat Admin memperbarui status laporannya.",
+    description:
+      "Notifikasi khusus User saat Admin memperbarui status laporannya.",
     importance: Notifications.AndroidImportance.MAX,
     vibrationPattern: [0, 250, 250, 250],
     lightColor: "#581825",
@@ -122,7 +124,7 @@ export function getExpoProjectId(): string | null {
 export async function simpanPushTokenKeSupabase(
   userId: string,
   expoPushToken: string,
-  role: UserRole
+  role: UserRole,
 ): Promise<boolean> {
   if (!isSupabaseConfigured || !userId || !expoPushToken) return false;
 
@@ -138,7 +140,7 @@ export async function simpanPushTokenKeSupabase(
       },
       {
         onConflict: "user_id,expo_push_token",
-      }
+      },
     );
 
     return !error;
@@ -158,7 +160,7 @@ export async function simpanPushTokenKeSupabase(
  */
 export async function registerForPushNotificationsAsync(
   userId?: string,
-  role: UserRole = "user"
+  role: UserRole = "user",
 ): Promise<PushRegistrationResult> {
   const projectId = getExpoProjectId();
 
@@ -169,7 +171,8 @@ export async function registerForPushNotificationsAsync(
       isPhysicalDevice: false,
       projectId,
       savedToSupabase: false,
-      error: "Push Notification Expo memerlukan perangkat Android/iOS fisik, bukan browser web.",
+      error:
+        "Push Notification Expo memerlukan perangkat Android/iOS fisik, bukan browser web.",
     };
   }
 
@@ -202,7 +205,7 @@ export async function registerForPushNotificationsAsync(
 
   try {
     const tokenResponse = await Notifications.getExpoPushTokenAsync(
-      projectId ? { projectId } : undefined
+      projectId ? { projectId } : undefined,
     );
     const token = tokenResponse.data;
 
@@ -304,7 +307,7 @@ export async function jadwalkanNotifikasiLokalTertunda(params: {
  * Membatalkan satu notifikasi terjadwal berdasarkan notificationId.
  */
 export async function batalkanNotifikasiTerjadwal(
-  notificationId: string
+  notificationId: string,
 ): Promise<void> {
   if (Platform.OS === "web" || !notificationId) return;
   await Notifications.cancelScheduledNotificationAsync(notificationId);
@@ -325,7 +328,9 @@ export async function batalkanSemuaNotifikasiTerjadwal(): Promise<void> {
 /**
  * Notifikasi lokal konfirmasi untuk User segera setelah laporan tersimpan di Supabase.
  */
-export async function kirimKonfirmasiLaporanUser(barang: Barang): Promise<void> {
+export async function kirimKonfirmasiLaporanUser(
+  barang: Barang,
+): Promise<void> {
   try {
     await kirimNotifikasiLokalInstan({
       title: "Laporan Berhasil Dikirim",
@@ -346,7 +351,7 @@ export async function kirimKonfirmasiLaporanUser(barang: Barang): Promise<void> 
  * SETELAH laporan berhasil tersimpan di database.
  */
 export async function picuPushLaporanBaruKeAdmin(
-  reportId: string
+  reportId: string,
 ): Promise<{ ok: boolean; detail?: string }> {
   if (!isSupabaseConfigured || !reportId) {
     return { ok: false, detail: "Supabase belum dikonfigurasi." };
@@ -360,7 +365,7 @@ export async function picuPushLaporanBaruKeAdmin(
           type: "new_report",
           reportId,
         },
-      }
+      },
     );
 
     if (error) {
@@ -370,7 +375,8 @@ export async function picuPushLaporanBaruKeAdmin(
   } catch (err) {
     return {
       ok: false,
-      detail: err instanceof Error ? err.message : "Edge Function belum dideploy.",
+      detail:
+        err instanceof Error ? err.message : "Edge Function belum dideploy.",
     };
   }
 }
@@ -380,31 +386,99 @@ export async function picuPushLaporanBaruKeAdmin(
  * SETELAH Admin berhasil memperbarui status_verifikasi di database.
  */
 export async function picuPushPerubahanStatusKeUser(
-  reportId: string
+  reportId: string,
 ): Promise<{ ok: boolean; detail?: string }> {
   if (!isSupabaseConfigured || !reportId) {
     return { ok: false, detail: "Supabase belum dikonfigurasi." };
   }
 
   try {
-    const { data, error } = await supabase.functions.invoke(
-      "send-push-notification",
-      {
-        body: {
-          type: "report_update",
-          reportId,
-        },
-      }
+    // 1. Ambil data laporan untuk tahu siapa pemiliknya (user_id) & status terbaru
+    const { data: report, error: reportErr } = await supabase
+      .from("barang")
+      .select("id, user_id, nama, status_verifikasi, catatan_admin")
+      .eq("id", reportId)
+      .single();
+
+    if (reportErr || !report?.user_id) {
+      return { ok: false, detail: "Pemilik laporan tidak ditemukan." };
+    }
+
+    // 2. Ambil Expo Push Token milik user tersebut (Admin diizinkan RLS membaca push_tokens)
+    const { data: tokenRows, error: tokenErr } = await supabase
+      .from("push_tokens")
+      .select("expo_push_token")
+      .eq("user_id", report.user_id);
+
+    if (tokenErr || !tokenRows?.length) {
+      return {
+        ok: false,
+        detail: "User belum memiliki push token di database.",
+      };
+    }
+
+    const tokens = [
+      ...new Set(tokenRows.map((r) => r.expo_push_token).filter(Boolean)),
+    ].filter(
+      (t) =>
+        t.startsWith("ExponentPushToken[") || t.startsWith("ExpoPushToken["),
     );
 
-    if (error) {
-      return { ok: false, detail: error.message };
+    if (tokens.length === 0) {
+      return { ok: false, detail: "Format Expo Push Token tidak valid." };
     }
-    return { ok: true, detail: JSON.stringify(data) };
+
+    // 3. Susun judul & isi notifikasi sesuai status_verifikasi
+    const sv = report.status_verifikasi ?? "Diproses";
+    let title = "Status Laporan Diperbarui";
+    let body = `Status laporan "${report.nama}" sekarang: ${sv}.`;
+
+    if (sv === "Disetujui") {
+      title = "Laporan Disetujui Admin";
+      body = `Laporan "${report.nama}" telah disetujui dan diverifikasi oleh Admin.`;
+    } else if (sv === "Ditolak") {
+      title = "Laporan Ditolak Admin";
+      body = report.catatan_admin
+        ? `Laporan "${report.nama}" ditolak: ${report.catatan_admin}`
+        : `Laporan "${report.nama}" ditolak karena belum sesuai ketentuan.`;
+    } else if (sv === "Selesai") {
+      title = "Laporan Selesai";
+      body = `Laporan "${report.nama}" telah ditandai selesai oleh Admin.`;
+    }
+
+    // 4. Kirim langsung ke Expo Push API (muncul meski Expo Go di-close / background)
+    const messages = tokens.map((to) => ({
+      to,
+      sound: "default",
+      title,
+      body,
+      channelId: "status-laporan",
+      data: {
+        type: "report_update",
+        reportId: report.id,
+        statusVerifikasi: sv,
+      },
+    }));
+
+    const res = await fetch("https://exp.host/--/api/v2/push/send", {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Accept-Encoding": "gzip, deflate",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(messages),
+    });
+
+    const json = await res.json();
+    return { ok: res.ok, detail: JSON.stringify(json) };
   } catch (err) {
     return {
       ok: false,
-      detail: err instanceof Error ? err.message : "Edge Function belum dideploy.",
+      detail:
+        err instanceof Error
+          ? err.message
+          : "Gagal mengirim push notification.",
     };
   }
 }
@@ -422,7 +496,7 @@ export async function picuPushPerubahanStatusKeUser(
  */
 export function resolveNotificationRoute(
   rawData: unknown,
-  role: UserRole
+  role: UserRole,
 ): ResolvedNotificationRoute {
   const data =
     rawData && typeof rawData === "object"
@@ -445,7 +519,8 @@ export function resolveNotificationRoute(
     }
     return {
       pathname: "/admin",
-      reason: "Payload tidak memiliki reportId valid; diarahkan aman ke Dashboard Admin.",
+      reason:
+        "Payload tidak memiliki reportId valid; diarahkan aman ke Dashboard Admin.",
     };
   }
 
@@ -453,7 +528,8 @@ export function resolveNotificationRoute(
   if (type === "new_report") {
     return {
       pathname: "/",
-      reason: "Payload khusus Admin diabaikan untuk role User; diarahkan aman ke Beranda.",
+      reason:
+        "Payload khusus Admin diabaikan untuk role User; diarahkan aman ke Beranda.",
     };
   }
 

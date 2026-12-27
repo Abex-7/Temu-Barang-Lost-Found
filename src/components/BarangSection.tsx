@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback } from "react";
 import {
   View,
   Text,
@@ -39,6 +39,20 @@ export default function BarangSection({
 }: BarangSectionProps) {
   const displayCount = (totalCount ?? data.length).toLocaleString("id-ID");
 
+  const keyExtractor = useCallback((item: Barang) => item.id, []);
+
+  const renderItem = useCallback(
+    ({ item }: { item: Barang }) => (
+      <BarangCard
+        barang={item}
+        disimpan={disimpan.includes(item.id)}
+        onPress={onBukaDetail}
+        onToggleSimpan={onToggleSimpan}
+      />
+    ),
+    [disimpan, onBukaDetail, onToggleSimpan]
+  );
+
   return (
     <View style={styles.section}>
       {/* Header section bergaya DoorDash dengan judul tegas & action */}
@@ -68,28 +82,22 @@ export default function BarangSection({
       <FlatList
         horizontal
         data={data}
-        keyExtractor={(item) => item.id}
+        keyExtractor={keyExtractor}
         showsHorizontalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.sectionList}
-        initialNumToRender={5}
+        initialNumToRender={8}
         maxToRenderPerBatch={6}
         windowSize={5}
-        removeClippedSubviews={Platform.OS !== "web"}
+        updateCellsBatchingPeriod={50}
+        removeClippedSubviews={Platform.OS === "android"}
         onEndReached={() => {
           if (hasMore && !loadingMore && onLoadMore) {
             onLoadMore();
           }
         }}
         onEndReachedThreshold={0.4}
-        renderItem={({ item }) => (
-          <BarangCard
-            barang={item}
-            disimpan={disimpan.includes(item.id)}
-            onPress={() => onBukaDetail(item.id)}
-            onToggleSimpan={() => onToggleSimpan(item.id)}
-          />
-        )}
+        renderItem={renderItem}
         ListFooterComponent={
           hasMore ? (
             <View

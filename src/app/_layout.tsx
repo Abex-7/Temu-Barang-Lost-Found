@@ -3,6 +3,7 @@ import { View, ActivityIndicator } from "react-native";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { AuthProvider, useAuth } from "../context/AuthContext";
 import { NotificationProvider } from "../context/NotificationContext";
+import PrivacyImageProcessor from "../components/PrivacyImageProcessor";
 import { colors } from "../styles/styles";
 
 function RouteGuardLayout() {
@@ -116,6 +117,7 @@ export default function RootLayout() {
     <AuthProvider>
       <NotificationProvider>
         <RouteGuardLayout />
+        <PrivacyImageProcessor />
       </NotificationProvider>
     </AuthProvider>
   );

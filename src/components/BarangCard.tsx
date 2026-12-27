@@ -3,7 +3,7 @@ import { View, Text, Pressable } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { styles, colors } from "../styles/styles";
 import { Barang } from "../types/barang";
-import { getGambarBarang } from "../services/barangService";
+import { getGambarBarangAman } from "../services/barangService";
 import CachedBarangImage from "./CachedBarangImage";
 
 interface BarangCardProps {
@@ -44,10 +44,51 @@ function BarangCard({
     >
       <View style={[styles.gambarWrap, fullWidth && styles.gambarWrapVertical]}>
         <CachedBarangImage
-          uri={getGambarBarang(barang.gambar, barang.nama, barang.kategori)}
+          uri={getGambarBarangAman(barang)}
           label={barang.nama}
           style={styles.gambar}
         />
+
+        {barang.is_private && (
+          <View
+            style={{
+              position: "absolute",
+              bottom: 10,
+              left: 10,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              backgroundColor:
+                barang.privacy_status === "failed"
+                  ? "rgba(220, 38, 38, 0.9)"
+                  : "rgba(15, 23, 42, 0.82)",
+              paddingHorizontal: 8,
+              paddingVertical: 4,
+              borderRadius: 9999,
+            }}
+          >
+            <Ionicons
+              name={
+                barang.privacy_status === "failed"
+                  ? "alert-circle"
+                  : "shield-checkmark"
+              }
+              size={11}
+              color="#FFFFFF"
+            />
+            <Text
+              style={{
+                color: "#FFFFFF",
+                fontSize: 10,
+                fontWeight: "700",
+              }}
+            >
+              {barang.privacy_status === "failed"
+                ? "Privat (Gagal Proses)"
+                : "Dokumen Privat"}
+            </Text>
+          </View>
+        )}
 
         {/* Floating Status Pill Overlay */}
         <View

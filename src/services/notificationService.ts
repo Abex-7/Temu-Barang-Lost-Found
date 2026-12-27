@@ -207,7 +207,7 @@ export async function registerForPushNotificationsAsync(
     const tokenResponse = await Notifications.getExpoPushTokenAsync(
       projectId ? { projectId } : undefined,
     );
-    const token = tokenResponse.data;
+    const token = tokenResponse.data; // "ExponentPushToken[xxxx]"
 
     let savedToSupabase = false;
     if (userId && token) {
@@ -346,10 +346,7 @@ export async function kirimKonfirmasiLaporanUser(
   }
 }
 
-/**
- * Memicu pengiriman Remote Push Notification ke akun Admin melalui Supabase Edge Function
- * SETELAH laporan berhasil tersimpan di database.
- */
+
 export async function picuPushLaporanBaruKeAdmin(
   reportId: string,
 ): Promise<{ ok: boolean; detail?: string }> {
@@ -380,11 +377,6 @@ export async function picuPushLaporanBaruKeAdmin(
     };
   }
 }
-
-/**
- * Memicu pengiriman Remote Push Notification ke User pemilik laporan melalui Supabase Edge Function
- * SETELAH Admin berhasil memperbarui status_verifikasi di database.
- */
 export async function picuPushPerubahanStatusKeUser(
   reportId: string,
 ): Promise<{ ok: boolean; detail?: string }> {
@@ -482,7 +474,6 @@ export async function picuPushPerubahanStatusKeUser(
     };
   }
 }
-
 // ============================================================================
 // PERUTEAN NOTIFIKASI BERBASIS ROLE & PAYLOAD (MODUL 6 - BAGIAN 9)
 // ============================================================================
@@ -494,6 +485,8 @@ export async function picuPushPerubahanStatusKeUser(
  * - User dengan reportId valid -> /barang/[id] (TIDAK PERNAH diarahkan ke /admin)
  * - User yang menerima payload khusus Admin (new_report) atau payload tidak valid -> /
  */
+
+// Halaman Perutean
 export function resolveNotificationRoute(
   rawData: unknown,
   role: UserRole,

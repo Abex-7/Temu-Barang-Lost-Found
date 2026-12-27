@@ -122,7 +122,6 @@ export default function NotifikasiScreen() {
       router.replace(isAdmin ? ("/admin" as any) : "/");
     }
   };
-
   const handleTapNotifikasi = (item: InboxNotificationItem) => {
     markAsRead(item.id);
     if (item.reportId) {
@@ -130,6 +129,7 @@ export default function NotifikasiScreen() {
     }
   };
 
+  // Pendaftaran Token
   const handleDaftarToken = async () => {
     const res = await registerToken();
     if (res.token) {

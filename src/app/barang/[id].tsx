@@ -8,6 +8,7 @@ import {
   Alert,
   ActivityIndicator,
   Share,
+  Modal,
 } from "react-native";
 import CachedBarangImage from "../../components/CachedBarangImage";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -20,8 +21,12 @@ import {
   perbaruiBarang,
   hapusBarang,
   verifikasiLaporanAdmin,
-  getGambarBarang,
+  getGambarBarangAman,
 } from "../../services/barangService";
+import {
+  ambilSignedUrlFotoAsli,
+  cobaUlangProteksiFoto,
+} from "../../services/privacyStorageService";
 import { picuPushPerubahanStatusKeUser } from "../../services/notificationService";
 import { getVerifikasiBadgeStyle } from "../admin/index";
 import { Barang, StatusVerifikasi } from "../../types/barang";
@@ -46,6 +51,9 @@ export default function DetailBarang() {
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [isBookmarked, setIsBookmarked] = useState<boolean>(false);
+  const [signedOriginalUrl, setSignedOriginalUrl] = useState<string | null>(null);
+  const [showOriginalModal, setShowOriginalModal] = useState<boolean>(false);
+  const [privacyLoading, setPrivacyLoading] = useState<boolean>(false);
 
   useEffect(() => {
     const muat = async () => {
@@ -140,6 +148,52 @@ export default function DetailBarang() {
       );
     } finally {
       setActionLoading(false);
+    }
+  };
+
+  const handleLihatFotoAsli = async () => {
+    if (!barang) return;
+    setPrivacyLoading(true);
+    try {
+      const url = await ambilSignedUrlFotoAsli(
+        barang,
+        user?.id,
+        isAdmin,
+        60
+      );
+      setSignedOriginalUrl(url);
+      setShowOriginalModal(true);
+    } catch (err) {
+      Alert.alert(
+        "Akses Foto Asli Ditolak",
+        err instanceof Error
+          ? err.message
+          : "Tidak dapat membuat signed URL sementara."
+      );
+    } finally {
+      setPrivacyLoading(false);
+    }
+  };
+
+  const handleRetryProteksi = async () => {
+    if (!barang) return;
+    setPrivacyLoading(true);
+    try {
+      const updated = await cobaUlangProteksiFoto(barang, user?.id, isAdmin);
+      setBarang(updated);
+      Alert.alert(
+        "Proteksi Berhasil",
+        `Preview tersamar berhasil dibuat (${updated.redaction_count ?? 0} area disamarkan).`
+      );
+    } catch (err) {
+      Alert.alert(
+        "Pemrosesan Ulang Gagal",
+        err instanceof Error
+          ? err.message
+          : "Gagal menjalankan ulang OCR & selective blur."
+      );
+    } finally {
+      setPrivacyLoading(false);
     }
   };
 
@@ -249,7 +303,7 @@ export default function DetailBarang() {
         {/* 1. Large Hero Image with Floating Controls */}
         <View style={styles.detailHeroContainer}>
           <CachedBarangImage
-            uri={getGambarBarang(barang.gambar, barang.nama, barang.kategori)}
+            uri={getGambarBarangAman(barang)}
             label={barang.nama}
             style={styles.detailGambar}
           />
@@ -354,6 +408,128 @@ export default function DetailBarang() {
               </Text>
             </View>
           </View>
+
+          {barang.is_private && (
+            <View
+              style={{
+                marginTop: 10,
+                padding: 12,
+                borderRadius: 12,
+                backgroundColor:
+                  barang.privacy_status === "failed" ? "#FEF2F2" : "#ECFDF5",
+                borderWidth: 1,
+                borderColor:
+                  barang.privacy_status === "failed" ? "#FECACA" : "#A7F3D0",
+                gap: 8,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Ionicons
+                  name={
+                    barang.privacy_status === "failed"
+                      ? "alert-circle"
+                      : "shield-checkmark"
+                  }
+                  size={16}
+                  color={
+                    barang.privacy_status === "failed" ? "#DC2626" : "#059669"
+                  }
+                />
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: "800",
+                    color:
+                      barang.privacy_status === "failed" ? "#991B1B" : "#065F46",
+                  }}
+                >
+                  {barang.privacy_status === "failed"
+                    ? "Pemrosesan Privasi Gagal — Foto Asli Tetap Terlindung"
+                    : "Dokumen Privat (Preview Tersamar)"}
+                </Text>
+              </View>
+
+              {barang.privacy_status === "failed" ? (
+                <Text style={{ fontSize: 11, color: "#991B1B", lineHeight: 16 }}>
+                  {barang.privacy_error ||
+                    "Proses OCR atau blur gagal. Foto asli tidak ditampilkan ke publik dan tetap aman di penyimpanan privat."}
+                </Text>
+              ) : (
+                <Text style={{ fontSize: 11, color: "#065F46", lineHeight: 16 }}>
+                  {`Menampilkan preview publik hasil selective redaction (${
+                    barang.redaction_count ?? 0
+                  } area PII disamarkan${
+                    barang.detected_pii_types &&
+                    barang.detected_pii_types.length > 0
+                      ? `: ${barang.detected_pii_types.join(", ")}`
+                      : ""
+                  }).`}
+                </Text>
+              )}
+
+              {(isOwner || isAdmin) && barang.private_image_path && (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  <Pressable
+                    onPress={handleLihatFotoAsli}
+                    disabled={privacyLoading}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      backgroundColor: colors.primary,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      borderRadius: 9999,
+                    }}
+                  >
+                    {privacyLoading ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <>
+                        <Ionicons name="key-outline" size={14} color="#FFFFFF" />
+                        <Text
+                          style={{
+                            color: "#FFFFFF",
+                            fontSize: 11,
+                            fontWeight: "800",
+                          }}
+                        >
+                          Lihat Foto Asli (Signed URL)
+                        </Text>
+                      </>
+                    )}
+                  </Pressable>
+
+                  {barang.privacy_status === "failed" && (
+                    <Pressable
+                      onPress={handleRetryProteksi}
+                      disabled={privacyLoading}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 5,
+                        backgroundColor: "#DC2626",
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                        borderRadius: 9999,
+                      }}
+                    >
+                      <Ionicons name="refresh" size={14} color="#FFFFFF" />
+                      <Text
+                        style={{
+                          color: "#FFFFFF",
+                          fontSize: 11,
+                          fontWeight: "800",
+                        }}
+                      >
+                        Proses Ulang OCR &amp; Blur
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              )}
+            </View>
+          )}
 
           {barang.catatan_admin ? (
             <View
@@ -687,6 +863,78 @@ export default function DetailBarang() {
           </Text>
         </Pressable>
       </View>
+
+      {/* Modal Foto Asli Privat (Hanya Pemilik / Admin via Temporary Signed URL) */}
+      <Modal
+        visible={showOriginalModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowOriginalModal(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(0,0,0,0.85)",
+            justifyContent: "center",
+            padding: 16,
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: colors.surface,
+              borderRadius: 18,
+              padding: 14,
+              gap: 10,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 14,
+                  fontWeight: "800",
+                  color: colors.textPrimary,
+                }}
+              >
+                Foto Dokumen Asli (Privat)
+              </Text>
+              <Pressable
+                onPress={() => {
+                  setShowOriginalModal(false);
+                  setSignedOriginalUrl(null);
+                }}
+                hitSlop={8}
+              >
+                <Ionicons name="close" size={22} color={colors.textPrimary} />
+              </Pressable>
+            </View>
+
+            {signedOriginalUrl && (
+              <CachedBarangImage
+                uri={signedOriginalUrl}
+                label="Dokumen Asli (Signed URL)"
+                cachePolicy="none"
+                contentFit="contain"
+                style={{
+                  width: "100%",
+                  height: 320,
+                  borderRadius: 12,
+                  backgroundColor: "#000",
+                }}
+              />
+            )}
+
+            <Text style={{ fontSize: 11, color: colors.textSecondary }}>
+              Akses khusus {isAdmin ? "Admin" : "Pemilik"} melalui temporary signed URL (kedaluwarsa dalam 60 detik). Jangan sebarkan dokumen asli tanpa izin.
+            </Text>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }

@@ -2,6 +2,7 @@ import { Barang, StatusBarang, StatusVerifikasi } from "../types/barang";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
 import { daftarBarang as fallbackBarang } from "../data/barang";
 import { optimizeImageForUpload } from "../utils/imageOptimizer";
+import { prosesDanUnggahFotoPrivat } from "./privacyStorageService";
 
 export interface FilterBarangParams {
   status?: "Semua" | StatusBarang;
@@ -381,6 +382,19 @@ export function getGambarBarang(
   return getDefaultGambarBarang(nama, kategori);
 }
 
+/**
+ * Mengembalikan URL gambar yang aman untuk tampilan publik:
+ * - Untuk foto privat yang belum selesai/gagal diproses, TIDAK PERNAH mengembalikan foto asli.
+ * - Untuk foto privat yang sudah terlindungi ('protected'), mengembalikan sanitized preview.
+ * - Untuk foto publik atau barang lama, perilaku identik dengan getGambarBarang().
+ */
+export function getGambarBarangAman(barang: Barang): string {
+  if (barang.is_private && barang.privacy_status !== "protected") {
+    return getDefaultGambarBarang(barang.nama, barang.kategori);
+  }
+  return getGambarBarang(barang.gambar, barang.nama, barang.kategori);
+}
+
 export const STORAGE_BUCKET_BARANG = "barang-images";
 
 /**
@@ -464,21 +478,50 @@ export async function tambahBarangBaru(dataBarang: {
   status: StatusBarang;
   gambar?: string;
   kontak?: string;
+  isPrivate?: boolean;
 }): Promise<Barang> {
   const { data: { user } } = await supabase.auth.getUser();
+  const { isPrivate, ...baseData } = dataBarang;
+  const gambarInput = baseData.gambar?.trim() || "";
 
-  let gambarFinal = dataBarang.gambar?.trim() || "";
-  if (gambarFinal && isSupabaseConfigured) {
-    gambarFinal = await uploadGambarBarang(gambarFinal, user?.id);
+  let payload: Omit<Barang, "id"> & { user_id?: string };
+
+  if (isPrivate && gambarInput) {
+    if (!user?.id && isSupabaseConfigured) {
+      throw new Error("Anda harus login untuk mengunggah foto dokumen privat.");
+    }
+
+    const privacyOutcome = await prosesDanUnggahFotoPrivat(
+      gambarInput,
+      user?.id || "anonymous"
+    );
+
+    payload = {
+      ...baseData,
+      user_id: user?.id,
+      // Jangan pernah menaruh URL foto asli pada kolom publik `gambar` jika redaction gagal
+      gambar: privacyOutcome.success ? privacyOutcome.previewImageUrl : null,
+      is_private: true,
+      private_image_path: privacyOutcome.privateImagePath,
+      privacy_status: privacyOutcome.privacyStatus,
+      detected_pii_types: privacyOutcome.detectedPiiTypes,
+      redaction_count: privacyOutcome.redactionCount,
+      privacy_error: privacyOutcome.error ?? null,
+    };
+  } else {
+    let gambarFinal = gambarInput;
+    if (gambarFinal && isSupabaseConfigured) {
+      gambarFinal = await uploadGambarBarang(gambarFinal, user?.id);
+    }
+
+    payload = {
+      ...baseData,
+      user_id: user?.id,
+      gambar:
+        gambarFinal ||
+        getDefaultGambarBarang(baseData.nama, baseData.kategori),
+    };
   }
-
-  const payload = {
-    ...dataBarang,
-    user_id: user?.id,
-    gambar:
-      gambarFinal ||
-      getDefaultGambarBarang(dataBarang.nama, dataBarang.kategori),
-  };
 
   if (isSupabaseConfigured) {
     const { data, error } = await supabase

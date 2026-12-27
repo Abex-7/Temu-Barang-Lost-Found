@@ -73,6 +73,7 @@ export default function TambahBarangScreen() {
   const [status, setStatus] = useState<StatusBarang>("Ditemukan");
   const [gambar, setGambar] = useState<string>("");
   const [fotoInfo, setFotoInfo] = useState<DraftFotoInfo | null>(null);
+  const [isPrivate, setIsPrivate] = useState<boolean>(false);
   const [kontak, setKontak] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
 
@@ -291,6 +292,7 @@ export default function TambahBarangScreen() {
         status,
         gambar: gambar.trim() || undefined,
         kontak: kontak.trim() || undefined,
+        isPrivate,
       });
 
       // Setelah tersimpan di Supabase:
@@ -299,16 +301,35 @@ export default function TambahBarangScreen() {
       // 2. Picu Remote Push Notification ke Admin melalui Supabase Edge Function
       picuPushLaporanBaruKeAdmin(laporanBaru.id).catch(() => {});
 
-      Alert.alert(
-        "Berhasil 🎉",
-        "Laporan barang berhasil disimpan ke Supabase dan sedang menunggu pemeriksaan Admin.",
-        [
-          {
-            text: "OK",
-            onPress: () => router.replace("/"),
-          },
-        ]
-      );
+      if (laporanBaru.is_private && laporanBaru.privacy_status === "failed") {
+        Alert.alert(
+          "Laporan Tersimpan (Pemrosesan Privasi Gagal)",
+          `Foto asli Anda telah disimpan aman di bucket privat dan TIDAK ditampilkan ke publik.\n\nAlasan: ${
+            laporanBaru.privacy_error || "OCR atau blur gagal diproses."
+          }\n\nAnda dapat mencoba pemrosesan ulang pada halaman detail barang.`,
+          [
+            {
+              text: "Lihat Detail",
+              onPress: () => router.replace(`/barang/${laporanBaru.id}` as any),
+            },
+          ]
+        );
+      } else {
+        Alert.alert(
+          "Berhasil 🎉",
+          laporanBaru.is_private
+            ? `Laporan berhasil disimpan. Foto dokumen telah diproteksi (${
+                laporanBaru.redaction_count ?? 0
+              } area sensitif disamarkan) dan foto asli tersimpan aman di penyimpanan privat.`
+            : "Laporan barang berhasil disimpan ke Supabase dan sedang menunggu pemeriksaan Admin.",
+          [
+            {
+              text: "OK",
+              onPress: () => router.replace("/"),
+            },
+          ]
+        );
+      }
     } catch (err) {
       Alert.alert(
         "Gagal Menyimpan",
@@ -961,6 +982,159 @@ export default function TambahBarangScreen() {
                 autoCapitalize="none"
                 autoCorrect={false}
               />
+
+              {/* Pilihan Privasi Foto Dokumen (Publik vs Privat) */}
+              <View
+                style={{
+                  marginTop: 14,
+                  paddingTop: 14,
+                  borderTopWidth: 1,
+                  borderTopColor: colors.borderLight,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: "700",
+                    color: colors.textSecondary,
+                    marginBottom: 8,
+                  }}
+                >
+                  Privasi Foto Dokumen
+                </Text>
+
+                <View style={{ flexDirection: "row", gap: 8, marginBottom: 10 }}>
+                  <Pressable
+                    onPress={() => setIsPrivate(false)}
+                    disabled={loading}
+                    style={{
+                      flex: 1,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                      paddingVertical: 10,
+                      borderRadius: 12,
+                      borderWidth: 1,
+                      borderColor: !isPrivate ? colors.primary : colors.border,
+                      backgroundColor: !isPrivate
+                        ? colors.secondaryTint
+                        : colors.surfaceSecondary,
+                    }}
+                  >
+                    <Ionicons
+                      name="globe-outline"
+                      size={16}
+                      color={!isPrivate ? colors.primary : colors.textSecondary}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: "700",
+                        color: !isPrivate ? colors.primary : colors.textSecondary,
+                      }}
+                    >
+                      Publik
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => setIsPrivate(true)}
+                    disabled={loading}
+                    style={{
+                      flex: 1,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                      paddingVertical: 10,
+                      borderRadius: 12,
+                      borderWidth: 1,
+                      borderColor: isPrivate ? colors.primary : colors.border,
+                      backgroundColor: isPrivate
+                        ? colors.secondaryTint
+                        : colors.surfaceSecondary,
+                    }}
+                  >
+                    <Ionicons
+                      name="shield-checkmark-outline"
+                      size={16}
+                      color={isPrivate ? colors.primary : colors.textSecondary}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: "700",
+                        color: isPrivate ? colors.primary : colors.textSecondary,
+                      }}
+                    >
+                      Privat (OCR + Blur)
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {!isPrivate ? (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "flex-start",
+                      gap: 8,
+                      padding: 10,
+                      borderRadius: 10,
+                      backgroundColor: "#FFFBEB",
+                      borderWidth: 1,
+                      borderColor: "#FDE68A",
+                    }}
+                  >
+                    <Ionicons
+                      name="warning-outline"
+                      size={16}
+                      color="#D97706"
+                      style={{ marginTop: 1 }}
+                    />
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 11,
+                        lineHeight: 16,
+                        color: "#92400E",
+                      }}
+                    >
+                      Foto publik dapat dilihat semua pengguna dan sebaiknya tidak mengandung informasi pribadi (NIK, NIM, nomor telepon, atau alamat).
+                    </Text>
+                  </View>
+                ) : (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "flex-start",
+                      gap: 8,
+                      padding: 10,
+                      borderRadius: 10,
+                      backgroundColor: "#ECFDF5",
+                      borderWidth: 1,
+                      borderColor: "#A7F3D0",
+                    }}
+                  >
+                    <Ionicons
+                      name="lock-closed-outline"
+                      size={16}
+                      color="#059669"
+                      style={{ marginTop: 1 }}
+                    />
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 11,
+                        lineHeight: 16,
+                        color: "#065F46",
+                      }}
+                    >
+                      Foto asli disimpan privat dan hanya bisa diakses pemilik/Admin. Sistem menjalankan OCR &amp; selective blur untuk menyamarkan PII pada preview publik.
+                    </Text>
+                  </View>
+                )}
+              </View>
             </View>
           </View>
 
@@ -984,7 +1158,14 @@ export default function TambahBarangScreen() {
             }}
           >
             {loading ? (
-              <ActivityIndicator color="#FFFFFF" />
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <ActivityIndicator color="#FFFFFF" />
+                {isPrivate && gambar.trim().length > 0 && (
+                  <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>
+                    Memproses OCR &amp; menyamarkan PII...
+                  </Text>
+                )}
+              </View>
             ) : (
               <>
                 <Ionicons

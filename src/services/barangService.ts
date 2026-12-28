@@ -3,6 +3,12 @@ import { supabase, isSupabaseConfigured } from "../lib/supabase";
 import { daftarBarang as fallbackBarang } from "../data/barang";
 import { optimizeImageForUpload } from "../utils/imageOptimizer";
 import { prosesDanUnggahFotoPrivat } from "./privacyStorageService";
+import {
+  denganRetry,
+  ErrorJaringan,
+  statusBolehDiulang,
+  type OpsiRetry,
+} from "../lib/retry";
 
 export interface FilterBarangParams {
   status?: "Semua" | StatusBarang;
@@ -16,6 +22,7 @@ export interface PaginatedBarangResult {
   data: Barang[];
   totalCount: number;
   hasMore: boolean;
+  ringkasan?: RingkasanJumlahBarang;
 }
 
 export interface RingkasanJumlahBarang {
@@ -26,6 +33,42 @@ export interface RingkasanJumlahBarang {
 function sanitasiKeywordOr(keyword: string): string {
   // Mencegah karakter khusus PostgREST filter (.or) merusak sintaks query
   return keyword.trim().replace(/[,()%*]/g, " ").trim();
+}
+
+export async function cariBarang(
+  kata: string,
+  status: "Semua" | StatusBarang,
+  kategori: string,
+  from: number,
+  pageSize: number
+): Promise<PaginatedBarangResult> {
+  const { data, error } = await supabase.rpc("cari_barang", {
+    p_kata: kata,
+    p_status: status === "Semua" ? null : status,
+    p_kategori: kategori === "Semua" ? null : kategori,
+    p_limit: pageSize,
+    p_offset: from,
+  });
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  const hasil = data as { data: Barang[] } & RingkasanJumlahBarang;
+  const { dicari, ditemukan } = hasil;
+  const total =
+    status === "Dicari"
+      ? dicari
+      : status === "Ditemukan"
+      ? ditemukan
+      : dicari + ditemukan;
+
+  return {
+    data: hasil.data,
+    totalCount: total,
+    hasMore: from + hasil.data.length < total,
+    ringkasan: { dicari, ditemukan },
+  };
 }
 
 /**
@@ -42,9 +85,13 @@ export async function muatBarangTerpaginasi({
 }: FilterBarangParams): Promise<PaginatedBarangResult> {
   const from = page * pageSize;
   const to = from + pageSize - 1;
-  const cleanKata = sanitasiKeywordOr(keyword);
+  const kata = keyword.trim();
 
   if (isSupabaseConfigured) {
+    if (kata.length > 0) {
+      return cariBarang(kata, status, kategori, from, pageSize);
+    }
+
     let query = supabase
       .from("barang")
       .select("*", { count: "exact" });
@@ -55,12 +102,6 @@ export async function muatBarangTerpaginasi({
 
     if (kategori && kategori !== "Semua") {
       query = query.ilike("kategori", `%${kategori}%`);
-    }
-
-    if (cleanKata.length > 0) {
-      query = query.or(
-        `nama.ilike.%${cleanKata}%,lokasi.ilike.%${cleanKata}%,kategori.ilike.%${cleanKata}%`
-      );
     }
 
     const { data, error, count } = await query
@@ -147,7 +188,7 @@ export async function muatRingkasanJumlahBarang(
 
     return { dicari, ditemukan };
   }
-
+  //loop hitung dicari/ditemukan
   const kataLower = keyword.trim().toLowerCase();
   const cocok = fallbackBarang.filter((barang) => {
     if (
@@ -404,7 +445,9 @@ export const STORAGE_BUCKET_BARANG = "barang-images";
  */
 export async function uploadGambarBarang(
   uri: string,
-  userId?: string
+  userId?: string,
+  kunciFoto?: string,
+  opsiRetry?: OpsiRetry
 ): Promise<string> {
   const trimmed = uri.trim();
   if (!trimmed) return "";
@@ -428,25 +471,38 @@ export async function uploadGambarBarang(
 
   const arrayBuffer = await response.arrayBuffer();
   const folder = userId || "anonymous";
-  const fileName = `${folder}/${Date.now()}-${Math.random()
-    .toString(36)
-    .slice(2, 8)}.${optimized.extension}`;
+  const namaKunci =
+    kunciFoto || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const fileName = `${folder}/${namaKunci}.${optimized.extension}`;
 
   const uploadStartMs = Date.now();
-  const { error: uploadError } = await supabase.storage
-    .from(STORAGE_BUCKET_BARANG)
-    .upload(fileName, arrayBuffer, {
-      contentType: optimized.contentType,
-      cacheControl: "31536000",
-      upsert: false,
-    });
-  const uploadTimeMs = Date.now() - uploadStartMs;
+  await denganRetry(async () => {
+    const { error: uploadError } = await supabase.storage
+      .from(STORAGE_BUCKET_BARANG)
+      .upload(fileName, arrayBuffer, {
+        contentType: optimized.contentType,
+        cacheControl: "31536000",
+        upsert: false,
+      });
 
-  if (uploadError) {
+    if (!uploadError) return;
+
+    const { status, statusCode } = uploadError as {
+      status?: number;
+      statusCode?: string;
+    };
+    // 409 = file sudah masuk pada percobaan sebelumnya, berarti sukses
+    if (status === 409 || String(statusCode) === "409") return;
+
+    if (statusBolehDiulang(status)) {
+      throw new ErrorJaringan("Koneksi terputus saat mengunggah foto.");
+    }
+
     throw new Error(
       `Gagal mengunggah foto ke Supabase Storage (${uploadError.message}). Pastikan migrasi 03_storage_and_public_image_urls.sql sudah dijalankan.`
     );
-  }
+  }, opsiRetry);
+  const uploadTimeMs = Date.now() - uploadStartMs;
 
   if (__DEV__) {
     console.log("[MEDIA_BENCHMARK]", {
@@ -471,20 +527,45 @@ export async function uploadGambarBarang(
  * Sesuai RLS Codelab 5, user_id otomatis terisi dari user yang sedang login.
  * Jika foto berasal dari kamera/galeri lokal, otomatis diunggah ke Supabase Storage terlebih dahulu.
  */
-export async function tambahBarangBaru(dataBarang: {
-  nama: string;
-  kategori: string;
-  lokasi: string;
-  status: StatusBarang;
-  gambar?: string;
-  kontak?: string;
-  isPrivate?: boolean;
-}): Promise<Barang> {
-  const { data: { user } } = await supabase.auth.getUser();
+function buatUuidFallback(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `fallback-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * INSERT (Idempotent): Menambahkan barang baru ke Supabase PostgreSQL.
+ * Sesuai RLS Codelab 5, user_id otomatis terisi dari sesi pengguna yang sedang login.
+ * Menggunakan idempotency key (UUID) + upsert onConflict: "id" serta retry otomatis
+ * agar gangguan jaringan tidak menghasilkan data atau foto duplikat.
+ */
+export async function tambahBarangBaru(
+  dataBarang: {
+    nama: string;
+    kategori: string;
+    lokasi: string;
+    status: StatusBarang;
+    gambar?: string;
+    kontak?: string;
+    isPrivate?: boolean;
+  },
+  kunci?: { laporan: string; foto: string },
+  opsiRetry?: OpsiRetry
+): Promise<Barang> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  const user = session?.user;
+  const kunciAktif = kunci ?? {
+    laporan: buatUuidFallback(),
+    foto: buatUuidFallback(),
+  };
+
   const { isPrivate, ...baseData } = dataBarang;
   const gambarInput = baseData.gambar?.trim() || "";
 
-  let payload: Omit<Barang, "id"> & { user_id?: string };
+  let payload: Barang;
 
   if (isPrivate && gambarInput) {
     if (!user?.id && isSupabaseConfigured) {
@@ -498,6 +579,7 @@ export async function tambahBarangBaru(dataBarang: {
 
     payload = {
       ...baseData,
+      id: kunciAktif.laporan,
       user_id: user?.id,
       // Jangan pernah menaruh URL foto asli pada kolom publik `gambar` jika redaction gagal
       gambar: privacyOutcome.success ? privacyOutcome.previewImageUrl : null,
@@ -511,11 +593,17 @@ export async function tambahBarangBaru(dataBarang: {
   } else {
     let gambarFinal = gambarInput;
     if (gambarFinal && isSupabaseConfigured) {
-      gambarFinal = await uploadGambarBarang(gambarFinal, user?.id);
+      gambarFinal = await uploadGambarBarang(
+        gambarFinal,
+        user?.id,
+        kunciAktif.foto,
+        opsiRetry
+      );
     }
 
     payload = {
       ...baseData,
+      id: kunciAktif.laporan,
       user_id: user?.id,
       gambar:
         gambarFinal ||
@@ -524,30 +612,34 @@ export async function tambahBarangBaru(dataBarang: {
   }
 
   if (isSupabaseConfigured) {
-    const { data, error } = await supabase
-      .from("barang")
-      .insert([payload])
-      .select()
-      .single();
+    const data = await denganRetry(async () => {
+      const { data, error, status } = await supabase
+        .from("barang")
+        .upsert(
+          { ...payload, kontak: payload.kontak ?? null },
+          { onConflict: "id" }
+        )
+        .select()
+        .single();
 
-    if (!error && data) {
-      // Sinkronkan juga ke fallback lokal
-      fallbackBarang.unshift(data as Barang);
-      return data as Barang;
-    }
-
-    if (error) {
+      if (!error) return data as Barang;
+      if (statusBolehDiulang(status)) {
+        throw new ErrorJaringan("Koneksi terputus saat menyimpan laporan.");
+      }
       throw new Error(error.message);
+    }, opsiRetry);
+
+    if (!fallbackBarang.some((b) => b.id === data.id)) {
+      fallbackBarang.unshift(data);
     }
+    return data;
   }
 
   // Simpan ke data lokal sebagai fallback jika offline
-  const itemBaru: Barang = {
-    ...payload,
-    id: String(Date.now()),
-  };
-  fallbackBarang.unshift(itemBaru);
-  return itemBaru;
+  if (!fallbackBarang.some((b) => b.id === payload.id)) {
+    fallbackBarang.unshift(payload);
+  }
+  return payload;
 }
 
 /**

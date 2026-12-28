@@ -1,5 +1,5 @@
 import { Barang, StatusBarang } from "../types/barang";
-
+//Modul 1
 // Array of objects: data barang lokal (kosong di awal, akan terisi dari input pengguna)
 export const daftarBarang: Barang[] = [];
 

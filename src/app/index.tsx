@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -29,7 +29,7 @@ import { styles, colors } from "../styles/styles";
 
 // Pilihan tab status
 type Tab = "Semua" | StatusBarang;
-
+// Array of object
 // Kategori barang dengan icon pendukung bergaya DoorDash
 const KATEGORI_LIST = [
   { id: "Semua", label: "Semua", icon: "grid-outline" },
@@ -52,7 +52,7 @@ export default function Index() {
 
   // Grid responsif: 1 kolom di HP, 2 kolom di tablet, 3 kolom di desktop web
   const numColumns = width >= 1100 ? 3 : width >= 640 ? 2 : 1;
-
+  //useState nyimpan data yg tampil
   // STATE data feed vertikal terpaginasi (mendukung 100.000+ data dengan lancar)
   const [items, setItems] = useState<Barang[]>([]);
   const [totalTabCount, setTotalTabCount] = useState<number>(0);
@@ -72,6 +72,7 @@ export default function Index() {
   const [tab, setTab] = useState<Tab>("Semua");
   const [kategoriTerpilih, setKategoriTerpilih] = useState<string>("Semua");
   const [disimpan, setDisimpan] = useState<string[]>([]);
+  const nomorPermintaan = useRef<number>(0);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -82,6 +83,7 @@ export default function Index() {
 
   const ambilHalamanAwal = useCallback(
     async (isRefresh: boolean = false) => {
+      const nomor = ++nomorPermintaan.current;
       if (isRefresh) {
         setRefreshing(true);
       } else {
@@ -91,7 +93,9 @@ export default function Index() {
 
       try {
         const [ringkasan, resFeed] = await Promise.all([
-          muatRingkasanJumlahBarang(debouncedKeyword, kategoriTerpilih),
+          debouncedKeyword.trim()
+            ? null
+            : muatRingkasanJumlahBarang("", kategoriTerpilih),
           muatBarangTerpaginasi({
             status: tab,
             keyword: debouncedKeyword,
@@ -101,15 +105,18 @@ export default function Index() {
           }),
         ]);
 
-        setTotalDitemukan(ringkasan.ditemukan);
-        setTotalDicari(ringkasan.dicari);
+        if (nomor !== nomorPermintaan.current) return;
+
+        const jumlah = resFeed.ringkasan ?? ringkasan;
+        setTotalDitemukan(jumlah?.ditemukan ?? 0);
+        setTotalDicari(jumlah?.dicari ?? 0);
 
         setItems(resFeed.data);
         setTotalTabCount(resFeed.totalCount);
         setPage(0);
         setHasMore(resFeed.hasMore);
       } catch (e) {
-        if (!isRefresh) {
+        if (!isRefresh && nomor === nomorPermintaan.current) {
           setError(
             e instanceof Error
               ? e.message
@@ -117,8 +124,10 @@ export default function Index() {
           );
         }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (nomor === nomorPermintaan.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [debouncedKeyword, kategoriTerpilih, tab]
@@ -136,6 +145,7 @@ export default function Index() {
   const muatLebihBanyak = async () => {
     if (loadingMore || !hasMore || loading) return;
     setLoadingMore(true);
+    const nomor = nomorPermintaan.current;
     try {
       const nextPage = page + 1;
       const res = await muatBarangTerpaginasi({
@@ -145,6 +155,7 @@ export default function Index() {
         page: nextPage,
         pageSize: PAGE_SIZE,
       });
+      if (nomor !== nomorPermintaan.current) return;
       setItems((prev) => {
         const ids = new Set(prev.map((item) => item.id));
         const unik = res.data.filter((item) => !ids.has(item.id));
@@ -318,7 +329,7 @@ export default function Index() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.categoryCarousel}
         >
-          {KATEGORI_LIST.map((kat) => {
+          {KATEGORI_LIST.map((kat) => { //loop tombol kategori
             const isAktif = kategoriTerpilih === kat.id;
             return (
               <Pressable

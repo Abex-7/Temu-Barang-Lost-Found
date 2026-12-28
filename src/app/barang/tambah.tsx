@@ -18,11 +18,10 @@ import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { CameraView, CameraType, useCameraPermissions } from "expo-camera";
 import * as ImagePicker from "expo-image-picker";
+import { uuid } from "expo";
+import { ErrorJaringan } from "../../lib/retry";
 import { tambahBarangBaru } from "../../services/barangService";
-import {
-  kirimKonfirmasiLaporanUser,
-  picuPushLaporanBaruKeAdmin,
-} from "../../services/notificationService";
+import { kirimKonfirmasiLaporanUser } from "../../services/notificationService";
 import { StatusBarang } from "../../types/barang";
 import { colors } from "../../styles/styles";
 
@@ -76,6 +75,14 @@ export default function TambahBarangScreen() {
   const [isPrivate, setIsPrivate] = useState<boolean>(false);
   const [kontak, setKontak] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
+  const [teksProses, setTeksProses] = useState<string>("");
+
+  // Satu form = satu ID laporan, tetap sama saat dikirim ulang
+  const [kunciLaporan] = useState<string>(() => uuid.v4());
+  // Kunci foto hanya berganti kalau fotonya berganti
+  const kunciFoto = useRef<{ uri: string; id: string }>({ uri: "", id: "" });
+  // Menahan tap ganda
+  const sedangMengirim = useRef<boolean>(false);
 
   // Device Access 1: expo-camera state & permission hook
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
@@ -282,24 +289,42 @@ export default function TambahBarangScreen() {
       return;
     }
 
+    if (sedangMengirim.current) return;
+    sedangMengirim.current = true;
     setLoading(true);
 
+    const uriFoto = gambar.trim();
+    setTeksProses(
+      isPrivate && uriFoto.length > 0
+        ? "Memproses OCR & menyamarkan PII..."
+        : "Mengirim laporan..."
+    );
+
+    if (kunciFoto.current.uri !== uriFoto || !kunciFoto.current.id) {
+      kunciFoto.current = { uri: uriFoto, id: uuid.v4() };
+    }
+
     try {
-      const laporanBaru = await tambahBarangBaru({
-        nama: cleanNama,
-        kategori,
-        lokasi,
-        status,
-        gambar: gambar.trim() || undefined,
-        kontak: kontak.trim() || undefined,
-        isPrivate,
-      });
+      const laporanBaru = await tambahBarangBaru(
+        {
+          nama: cleanNama,
+          kategori,
+          lokasi,
+          status,
+          gambar: uriFoto || undefined,
+          kontak: kontak.trim() || undefined,
+          isPrivate,
+        },
+        { laporan: kunciLaporan, foto: kunciFoto.current.id },
+        {
+          onRetry: (ke, maks) =>
+            setTeksProses(`Sinyal terganggu, mencoba lagi (${ke}/${maks})...`),
+        }
+      );
 
       // Setelah tersimpan di Supabase:
-      // 1. Tampilkan notifikasi konfirmasi lokal untuk User
+      // Tampilkan notifikasi konfirmasi lokal untuk User (laporan baru langsung tampil tanpa antrean verifikasi Admin)
       await kirimKonfirmasiLaporanUser(laporanBaru);
-      // 2. Picu Remote Push Notification ke Admin melalui Supabase Edge Function
-      picuPushLaporanBaruKeAdmin(laporanBaru.id).catch(() => {});
 
       if (laporanBaru.is_private && laporanBaru.privacy_status === "failed") {
         Alert.alert(
@@ -331,6 +356,13 @@ export default function TambahBarangScreen() {
         );
       }
     } catch (err) {
+      if (err instanceof ErrorJaringan) {
+        Alert.alert(
+          "Koneksi Bermasalah",
+          "Isi form tetap tersimpan selama halaman ini terbuka. Tekan simpan lagi saat sinyal membaik, laporan tidak akan terkirim dua kali."
+        );
+        return;
+      }
       Alert.alert(
         "Gagal Menyimpan",
         err instanceof Error
@@ -338,6 +370,7 @@ export default function TambahBarangScreen() {
           : "Terjadi kesalahan saat menyimpan data ke database."
       );
     } finally {
+      sedangMengirim.current = false;
       setLoading(false);
     }
   };
@@ -1159,12 +1192,10 @@ export default function TambahBarangScreen() {
           >
             {loading ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <ActivityIndicator color="#FFFFFF" />
-                {isPrivate && gambar.trim().length > 0 && (
-                  <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>
-                    Memproses OCR &amp; menyamarkan PII...
-                  </Text>
-                )}
+                <ActivityIndicator color="#FFFFFF" style={{ marginRight: 8 }} />
+                <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>
+                  {teksProses || "Mengirim laporan..."}
+                </Text>
               </View>
             ) : (
               <>

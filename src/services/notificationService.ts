@@ -8,6 +8,9 @@ import { Barang, UserRole } from "../types/barang";
 export type NotificationPayloadType =
   | "new_report"
   | "report_update"
+  | "claim_submitted"
+  | "claim_handed_over"
+  | "claim_disputed"
   | "report_reminder"
   | "local_test";
 
@@ -333,8 +336,8 @@ export async function kirimKonfirmasiLaporanUser(
 ): Promise<void> {
   try {
     await kirimNotifikasiLokalInstan({
-      title: "Laporan Berhasil Dikirim",
-      body: `Laporan "${barang.nama}" berhasil dikirim dan menunggu pemeriksaan Admin.`,
+      title: "Laporan Berhasil Dipublikasikan",
+      body: `Laporan "${barang.nama}" berhasil disimpan dan langsung tampil di aplikasi.`,
       channelId: "status-laporan",
       data: {
         type: "report_update",
@@ -474,6 +477,94 @@ export async function picuPushPerubahanStatusKeUser(
     };
   }
 }
+
+/**
+ * Push Notification: Pengklaim mengajukan klaim -> kirim ke pelapor/penemu barang.
+ */
+export async function picuPushKlaimDiajukanKePelapor(
+  barangId: string
+): Promise<{ ok: boolean; detail?: string }> {
+  if (!isSupabaseConfigured || !barangId) {
+    return { ok: false, detail: "Supabase belum dikonfigurasi." };
+  }
+  try {
+    const { data, error } = await supabase.functions.invoke(
+      "send-push-notification",
+      {
+        body: { type: "claim_submitted", reportId: barangId },
+      }
+    );
+    if (__DEV__) {
+      console.log("[PUSH_DEBUG claim_submitted]", { data, error });
+    }
+    if (error) return { ok: false, detail: error.message };
+    return { ok: true, detail: JSON.stringify(data) };
+  } catch (err) {
+    return {
+      ok: false,
+      detail: err instanceof Error ? err.message : "Gagal invoke Edge Function.",
+    };
+  }
+}
+
+/**
+ * Push Notification: Pelapor menyelesaikan serah-terima dengan foto -> kirim ke pengklaim.
+ */
+export async function picuPushSerahTerimaKePengklaim(
+  barangId: string,
+  klaimId: string
+): Promise<{ ok: boolean; detail?: string }> {
+  if (!isSupabaseConfigured || !barangId || !klaimId) {
+    return { ok: false, detail: "Parameter tidak lengkap." };
+  }
+  try {
+    const { data, error } = await supabase.functions.invoke(
+      "send-push-notification",
+      {
+        body: { type: "claim_handed_over", reportId: barangId, klaimId },
+      }
+    );
+    if (__DEV__) {
+      console.log("[PUSH_DEBUG claim_handed_over]", { data, error });
+    }
+    if (error) return { ok: false, detail: error.message };
+    return { ok: true, detail: JSON.stringify(data) };
+  } catch (err) {
+    return {
+      ok: false,
+      detail: err instanceof Error ? err.message : "Gagal invoke Edge Function.",
+    };
+  }
+}
+
+/**
+ * Push Notification: Pemilik asli melapor barangnya diklaim orang lain -> kirim ke Admin.
+ */
+export async function picuPushSengketaKeAdmin(
+  barangId: string
+): Promise<{ ok: boolean; detail?: string }> {
+  if (!isSupabaseConfigured || !barangId) {
+    return { ok: false, detail: "Supabase belum dikonfigurasi." };
+  }
+  try {
+    const { data, error } = await supabase.functions.invoke(
+      "send-push-notification",
+      {
+        body: { type: "claim_disputed", reportId: barangId },
+      }
+    );
+    if (__DEV__) {
+      console.log("[PUSH_DEBUG claim_disputed]", { data, error });
+    }
+    if (error) return { ok: false, detail: error.message };
+    return { ok: true, detail: JSON.stringify(data) };
+  } catch (err) {
+    return {
+      ok: false,
+      detail: err instanceof Error ? err.message : "Gagal invoke Edge Function.",
+    };
+  }
+}
 // ============================================================================
 // PERUTEAN NOTIFIKASI BERBASIS ROLE & PAYLOAD (MODUL 6 - BAGIAN 9)
 // ============================================================================
@@ -503,6 +594,12 @@ export function resolveNotificationRoute(
       : null;
 
   if (role === "admin") {
+    if (type === "claim_disputed") {
+      return {
+        pathname: "/admin",
+        reason: "Admin membuka Inbox Sengketa Klaim.",
+      };
+    }
     if (reportId) {
       return {
         pathname: "/barang/[id]",

@@ -23,6 +23,35 @@ export interface UserProfile {
   created_at?: string;
 }
 
+// Status klaim barang pada alur serah-terima
+export type StatusKlaimBarang = "Tersedia" | "Diserahkan";
+export type StatusPengajuanKlaim = "Menunggu" | "Disetujui" | "Ditolak";
+export type StatusSengketa = "Terbuka" | "Selesai";
+
+export interface KlaimBarang {
+  id: string;
+  barang_id: string;
+  pengklaim_id: string;
+  bukti_kepemilikan: string;
+  kontak_pengklaim?: string | null;
+  status: StatusPengajuanKlaim;
+  foto_wajah_path?: string | null;
+  created_at?: string;
+}
+
+export interface SengketaKlaim {
+  id: string;
+  barang_id: string;
+  pelapor_sengketa_id: string;
+  alasan: string;
+  kontak_pelapor_sengketa?: string | null;
+  status: StatusSengketa;
+  diselesaikan_at?: string | null;
+  created_at?: string;
+  barang?: Partial<Barang> | null;
+  klaim_disetujui?: Partial<KlaimBarang> | null;
+}
+
 // Bentuk data satu barang di aplikasi dan database Supabase
 export interface Barang {
   readonly id: string;
@@ -33,6 +62,10 @@ export interface Barang {
   status: StatusBarang;
   status_verifikasi?: StatusVerifikasi;
   catatan_admin?: string | null;
+  status_klaim?: StatusKlaimBarang;
+  klaim_disetujui_id?: string | null;
+  diserahkan_at?: string | null;
+  foto_serah_terima_path?: string | null;
   gambar?: string | null;           // URL gambar publik atau sanitized preview
   kontak?: string;                  // Pos satpam / kontak pelapor
   is_private?: boolean;             // true jika foto mengandung dokumen privat

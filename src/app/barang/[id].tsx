@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -9,7 +9,13 @@ import {
   ActivityIndicator,
   Share,
   Modal,
+  Image,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { CameraView, useCameraPermissions } from "expo-camera";
 import CachedBarangImage from "../../components/CachedBarangImage";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -28,8 +34,15 @@ import {
   cobaUlangProteksiFoto,
 } from "../../services/privacyStorageService";
 import { picuPushPerubahanStatusKeUser } from "../../services/notificationService";
+import {
+  ajukanKlaimBarang,
+  muatDaftarKlaimBarang,
+  serahkanBarangDenganBukti,
+  ambilSignedUrlFotoWajah,
+  laporkanSengketaKlaim,
+} from "../../services/klaimService";
 import { getVerifikasiBadgeStyle } from "../admin/index";
-import { Barang, StatusVerifikasi } from "../../types/barang";
+import { Barang, KlaimBarang, StatusVerifikasi } from "../../types/barang";
 import { useAuth } from "../../context/AuthContext";
 
 /**
@@ -55,6 +68,24 @@ export default function DetailBarang() {
   const [showOriginalModal, setShowOriginalModal] = useState<boolean>(false);
   const [privacyLoading, setPrivacyLoading] = useState<boolean>(false);
 
+  // State Problem #2: Klaim, Serah-Terima Foto Wajah Pengklaim, & Sengketa
+  const [daftarKlaim, setDaftarKlaim] = useState<KlaimBarang[]>([]);
+  const [klaimLoading, setKlaimLoading] = useState<boolean>(false);
+  const [showKlaimModal, setShowKlaimModal] = useState<boolean>(false);
+  const [buktiKepemilikan, setBuktiKepemilikan] = useState<string>("");
+  const [kontakPengklaim, setKontakPengklaim] = useState<string>("");
+
+  const [showHandoverCamera, setShowHandoverCamera] = useState<boolean>(false);
+  const [klaimTerpilih, setKlaimTerpilih] = useState<KlaimBarang | null>(null);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const [cameraReady, setCameraReady] = useState<boolean>(false);
+  const [fotoWajahUri, setFotoWajahUri] = useState<string | null>(null);
+  const handoverCameraRef = useRef<CameraView>(null);
+
+  const [showSengketaModal, setShowSengketaModal] = useState<boolean>(false);
+  const [alasanSengketa, setAlasanSengketa] = useState<string>("");
+  const [kontakSengketa, setKontakSengketa] = useState<string>("");
+
   useEffect(() => {
     const muat = async () => {
       setLoading(true);
@@ -63,6 +94,11 @@ export default function DetailBarang() {
         const data = await muatDetailBarang(id);
         setBarang(data);
         setCatatanAdmin(data.catatan_admin ?? "");
+        if (user?.id) {
+          muatDaftarKlaimBarang(id)
+            .then(setDaftarKlaim)
+            .catch(() => {});
+        }
       } catch (e) {
         setError(e instanceof Error ? e.message : "Terjadi kesalahan");
       } finally {
@@ -172,6 +208,141 @@ export default function DetailBarang() {
       );
     } finally {
       setPrivacyLoading(false);
+    }
+  };
+
+  const handleAjukanKlaim = async () => {
+    if (!barang) return;
+    if (!buktiKepemilikan.trim()) {
+      Alert.alert("Form Belum Lengkap", "Isi ciri-ciri khusus atau bukti kepemilikan barang.");
+      return;
+    }
+    setKlaimLoading(true);
+    try {
+      const baru = await ajukanKlaimBarang(
+        barang.id,
+        buktiKepemilikan,
+        kontakPengklaim
+      );
+      setDaftarKlaim((prev) => [baru, ...prev]);
+      setShowKlaimModal(false);
+      setBuktiKepemilikan("");
+      setKontakPengklaim("");
+      Alert.alert(
+        "Klaim Diajukan",
+        "Pengajuan klaim berhasil dikirim ke pelapor. Saat mengambil barang nanti, pelapor akan mengambil foto bukti serah-terima."
+      );
+    } catch (err) {
+      Alert.alert(
+        "Gagal Mengajukan Klaim",
+        err instanceof Error ? err.message : "Terjadi kesalahan saat mengajukan klaim."
+      );
+    } finally {
+      setKlaimLoading(false);
+    }
+  };
+
+  const handleBukaKameraSerahTerima = async (klaim: KlaimBarang) => {
+    setKlaimTerpilih(klaim);
+    setFotoWajahUri(null);
+    setCameraReady(false);
+    if (cameraPermission && !cameraPermission.granted && cameraPermission.canAskAgain) {
+      await requestCameraPermission();
+    }
+    setShowHandoverCamera(true);
+  };
+
+  const handleAmbilFotoWajah = async () => {
+    if (!handoverCameraRef.current || !cameraReady) return;
+    try {
+      const photo = await handoverCameraRef.current.takePictureAsync({
+        quality: 0.75,
+      });
+      if (photo?.uri) {
+        setFotoWajahUri(photo.uri);
+      }
+    } catch (err) {
+      Alert.alert(
+        "Gagal Mengambil Foto",
+        err instanceof Error ? err.message : "Kamera gagal menangkap foto."
+      );
+    }
+  };
+
+  const handleKonfirmasiSerahTerima = async () => {
+    if (!barang || !klaimTerpilih || !fotoWajahUri) return;
+    setKlaimLoading(true);
+    try {
+      const res = await serahkanBarangDenganBukti(
+        barang.id,
+        klaimTerpilih.id,
+        fotoWajahUri
+      );
+      setBarang({
+        ...barang,
+        status_klaim: "Diserahkan",
+        klaim_disetujui_id: res.klaim_id,
+        foto_serah_terima_path: res.foto_wajah_path,
+      });
+      const updatedKlaim = await muatDaftarKlaimBarang(barang.id);
+      setDaftarKlaim(updatedKlaim);
+      setShowHandoverCamera(false);
+      setFotoWajahUri(null);
+      setKlaimTerpilih(null);
+      Alert.alert(
+        "Serah-Terima Selesai",
+        "Barang resmi diserahkan. Foto bukti wajah pengklaim disimpan aman di penyimpanan privat."
+      );
+    } catch (err) {
+      Alert.alert(
+        "Serah-Terima Gagal",
+        err instanceof Error ? err.message : "Tidak dapat menyelesaikan serah-terima."
+      );
+    } finally {
+      setKlaimLoading(false);
+    }
+  };
+
+  const handleLihatFotoSerahTerima = async () => {
+    if (!barang?.foto_serah_terima_path) return;
+    setPrivacyLoading(true);
+    try {
+      const url = await ambilSignedUrlFotoWajah(barang.foto_serah_terima_path, 60);
+      setSignedOriginalUrl(url);
+      setShowOriginalModal(true);
+    } catch (err) {
+      Alert.alert(
+        "Akses Ditolak",
+        err instanceof Error ? err.message : "Tidak dapat membuka foto serah-terima."
+      );
+    } finally {
+      setPrivacyLoading(false);
+    }
+  };
+
+  const handleKirimSengketa = async () => {
+    if (!barang) return;
+    if (!alasanSengketa.trim()) {
+      Alert.alert("Form Belum Lengkap", "Jelaskan alasan/kronologi sengketa klaim.");
+      return;
+    }
+    setKlaimLoading(true);
+    try {
+      await laporkanSengketaKlaim(barang.id, alasanSengketa, kontakSengketa);
+      setShowSengketaModal(false);
+      setAlasanSengketa("");
+      setKontakSengketa("");
+      Alert.alert(
+        "Laporan Sengketa Terkirim",
+        "Laporan Anda telah dikirim ke Admin beserta notifikasi push untuk ditindaklanjuti."
+      );
+    } catch (err) {
+      Alert.alert(
+        "Gagal Mengirim Sengketa",
+        err instanceof Error ? err.message : "Terjadi kesalahan saat melapor ke Admin."
+      );
+    } finally {
+      setKlaimLoading(false);
     }
   };
 
@@ -732,6 +903,195 @@ export default function DetailBarang() {
             </View>
           )}
 
+          {/* Seksi Klaim, Verifikasi Wajah Pengklaim, & Lapor Sengketa (Problem #2) */}
+          <View
+            style={{
+              backgroundColor: colors.surfaceSecondary,
+              borderRadius: 16,
+              padding: 14,
+              marginTop: 16,
+              borderWidth: 1,
+              borderColor: colors.borderLight,
+              gap: 10,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <Text style={{ fontSize: 14, fontWeight: "800", color: colors.textPrimary }}>
+                Status Klaim &amp; Serah-Terima
+              </Text>
+              <View
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  borderRadius: 9999,
+                  backgroundColor:
+                    barang.status_klaim === "Diserahkan" ? "#ECFDF5" : "#EFF6FF",
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: "800",
+                    color:
+                      barang.status_klaim === "Diserahkan" ? "#059669" : "#2563EB",
+                  }}
+                >
+                  {barang.status_klaim === "Diserahkan"
+                    ? "Sudah Diserahkan"
+                    : "Tersedia untuk Diklaim"}
+                </Text>
+              </View>
+            </View>
+
+            {isOwner && barang.status_klaim !== "Diserahkan" && (
+              <View style={{ gap: 8 }}>
+                <Text style={{ fontSize: 12, color: colors.textSecondary }}>
+                  Daftar pengajuan klaim masuk ({daftarKlaim.length}):
+                </Text>
+                {daftarKlaim.length === 0 ? (
+                  <Text style={{ fontSize: 12, color: colors.textMuted, fontStyle: "italic" }}>
+                    Belum ada pengajuan klaim.
+                  </Text>
+                ) : (
+                  daftarKlaim.map((k) => (
+                    <View
+                      key={k.id}
+                      style={{
+                        backgroundColor: colors.surface,
+                        borderRadius: 12,
+                        padding: 12,
+                        borderWidth: 1,
+                        borderColor: colors.borderLight,
+                        gap: 6,
+                      }}
+                    >
+                      <Text style={{ fontSize: 13, fontWeight: "700", color: colors.textPrimary }}>
+                        Bukti: {k.bukti_kepemilikan}
+                      </Text>
+                      {!!k.kontak_pengklaim && (
+                        <Text style={{ fontSize: 12, color: colors.textSecondary }}>
+                          Kontak: {k.kontak_pengklaim}
+                        </Text>
+                      )}
+                      {k.status === "Menunggu" && (
+                        <Pressable
+                          onPress={() => handleBukaKameraSerahTerima(k)}
+                          style={{
+                            marginTop: 4,
+                            backgroundColor: colors.primary,
+                            borderRadius: 10,
+                            paddingVertical: 10,
+                            alignItems: "center",
+                            flexDirection: "row",
+                            justifyContent: "center",
+                            gap: 6,
+                          }}
+                        >
+                          <Ionicons name="camera" size={16} color="#FFFFFF" />
+                          <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "800" }}>
+                            Serahkan &amp; Foto Pengklaim
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  ))
+                )}
+              </View>
+            )}
+
+            {(isOwner || isAdmin) &&
+              barang.status_klaim === "Diserahkan" &&
+              !!barang.foto_serah_terima_path && (
+                <Pressable
+                  onPress={handleLihatFotoSerahTerima}
+                  disabled={privacyLoading}
+                  style={{
+                    backgroundColor: colors.surface,
+                    borderWidth: 1,
+                    borderColor: colors.primary,
+                    borderRadius: 10,
+                    paddingVertical: 10,
+                    alignItems: "center",
+                    flexDirection: "row",
+                    justifyContent: "center",
+                    gap: 6,
+                  }}
+                >
+                  <Ionicons name="person-circle-outline" size={18} color={colors.primary} />
+                  <Text style={{ color: colors.primary, fontSize: 12, fontWeight: "800" }}>
+                    {privacyLoading
+                      ? "Membuat tautan aman..."
+                      : "Lihat Foto Bukti Wajah Pengklaim (Privat)"}
+                  </Text>
+                </Pressable>
+              )}
+
+            {!isOwner && barang.status_klaim !== "Diserahkan" && (
+              <View style={{ gap: 6 }}>
+                {daftarKlaim.some((k) => k.pengklaim_id === user?.id) ? (
+                  <Text style={{ fontSize: 12, fontWeight: "700", color: "#059669" }}>
+                    ✓ Anda sudah mengajukan klaim untuk barang ini (status:{" "}
+                    {daftarKlaim.find((k) => k.pengklaim_id === user?.id)?.status}).
+                  </Text>
+                ) : (
+                  <Pressable
+                    onPress={() => {
+                      if (!user?.id) {
+                        Alert.alert("Login Diperlukan", "Silakan login untuk mengajukan klaim.");
+                        return;
+                      }
+                      setShowKlaimModal(true);
+                    }}
+                    style={{
+                      backgroundColor: colors.primary,
+                      borderRadius: 10,
+                      paddingVertical: 10,
+                      alignItems: "center",
+                    }}
+                  >
+                    <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>
+                      Ajukan Klaim Kepemilikan
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
+
+            {!isOwner && barang.status_klaim === "Diserahkan" && (
+              <Pressable
+                onPress={() => {
+                  if (!user?.id) {
+                    Alert.alert("Login Diperlukan", "Silakan login untuk melapor ke Admin.");
+                    return;
+                  }
+                  setShowSengketaModal(true);
+                }}
+                style={{
+                  backgroundColor: "#FEF2F2",
+                  borderWidth: 1,
+                  borderColor: "#FECACA",
+                  borderRadius: 10,
+                  paddingVertical: 10,
+                  alignItems: "center",
+                  flexDirection: "row",
+                  justifyContent: "center",
+                  gap: 6,
+                }}
+              >
+                <Ionicons name="alert-circle-outline" size={16} color="#DC2626" />
+                <Text style={{ color: "#DC2626", fontSize: 12, fontWeight: "800" }}>
+                  Barang Saya Diklaim Orang Lain? Laporkan ke Admin
+                </Text>
+              </Pressable>
+            )}
+          </View>
+
           {/* 4B. Action Panel Khusus Pemilik Laporan (RLS Demonstration) */}
           {isOwner && !isAdmin && (
             <View
@@ -934,6 +1294,361 @@ export default function DetailBarang() {
             </Text>
           </View>
         </View>
+      </Modal>
+
+      {/* Modal Ajukan Klaim */}
+      <Modal
+        visible={showKlaimModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          Keyboard.dismiss();
+          setShowKlaimModal(false);
+        }}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={{ flex: 1 }}
+        >
+          <Pressable
+            onPress={Keyboard.dismiss}
+            style={{
+              flex: 1,
+              backgroundColor: "rgba(0,0,0,0.5)",
+              justifyContent: "center",
+              padding: 16,
+            }}
+          >
+            <View
+              style={{
+                backgroundColor: colors.surface,
+                borderRadius: 18,
+                padding: 16,
+                gap: 8,
+              }}
+            >
+              <Text style={{ fontSize: 16, fontWeight: "800", color: colors.textPrimary }}>
+                Ajukan Klaim Barang
+              </Text>
+              <Text style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 4 }}>
+                Sebutkan ciri-ciri khusus barang untuk membuktikan kepemilikan Anda.
+              </Text>
+              <Text style={{ fontSize: 12, fontWeight: "700", color: colors.textPrimary }}>
+                Ciri-Ciri / Bukti Kepemilikan *
+              </Text>
+              <TextInput
+                placeholder="Contoh: Ada gantungan kunci biru, lecet di sudut kanan..."
+                placeholderTextColor="#6B7280"
+                value={buktiKepemilikan}
+                onChangeText={setBuktiKepemilikan}
+                multiline
+                style={{
+                  backgroundColor: "#F9FAFB",
+                  borderWidth: 1,
+                  borderColor: "#D1D5DB",
+                  borderRadius: 12,
+                  padding: 12,
+                  height: 92,
+                  fontSize: 14,
+                  textAlignVertical: "top",
+                  color: colors.textPrimary,
+                }}
+              />
+              <Text style={{ fontSize: 12, fontWeight: "700", color: colors.textPrimary, marginTop: 2 }}>
+                Nomor HP / WhatsApp (Opsional)
+              </Text>
+              <TextInput
+                placeholder="Contoh: 08123456789"
+                placeholderTextColor="#6B7280"
+                value={kontakPengklaim}
+                onChangeText={setKontakPengklaim}
+                returnKeyType="done"
+                onSubmitEditing={Keyboard.dismiss}
+                style={{
+                  backgroundColor: "#F9FAFB",
+                  borderWidth: 1,
+                  borderColor: "#D1D5DB",
+                  borderRadius: 12,
+                  paddingHorizontal: 12,
+                  height: 46,
+                  fontSize: 14,
+                  color: colors.textPrimary,
+                }}
+              />
+              <View style={{ flexDirection: "row", gap: 10, marginTop: 4 }}>
+                <Pressable
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setShowKlaimModal(false);
+                  }}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 12,
+                    borderRadius: 12,
+                    backgroundColor: colors.surfaceSecondary,
+                    alignItems: "center",
+                  }}
+                >
+                  <Text style={{ fontWeight: "700", color: colors.textSecondary }}>Batal</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    handleAjukanKlaim();
+                  }}
+                  disabled={klaimLoading}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 12,
+                    borderRadius: 12,
+                    backgroundColor: colors.primary,
+                    alignItems: "center",
+                  }}
+                >
+                  {klaimLoading ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={{ fontWeight: "800", color: "#FFFFFF" }}>Kirim Klaim</Text>
+                  )}
+                </Pressable>
+              </View>
+            </View>
+          </Pressable>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Modal Lapor Sengketa ke Admin */}
+      <Modal
+        visible={showSengketaModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          Keyboard.dismiss();
+          setShowSengketaModal(false);
+        }}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={{ flex: 1 }}
+        >
+          <Pressable
+            onPress={Keyboard.dismiss}
+            style={{
+              flex: 1,
+              backgroundColor: "rgba(0,0,0,0.5)",
+              justifyContent: "center",
+              padding: 16,
+            }}
+          >
+            <View
+              style={{
+                backgroundColor: colors.surface,
+                borderRadius: 18,
+                padding: 16,
+                gap: 8,
+              }}
+            >
+              <Text style={{ fontSize: 16, fontWeight: "800", color: "#DC2626" }}>
+                Laporkan Klaim ke Admin
+              </Text>
+              <Text style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 4 }}>
+                Laporan akan dikirim ke Admin agar dapat meninjau bukti foto serah-terima pengklaim.
+              </Text>
+              <Text style={{ fontSize: 12, fontWeight: "700", color: colors.textPrimary }}>
+                Kronologi &amp; Bukti Kepemilikan *
+              </Text>
+              <TextInput
+                placeholder="Contoh: Ini barang saya yang hilang kemarin, di dalamnya ada..."
+                placeholderTextColor="#6B7280"
+                value={alasanSengketa}
+                onChangeText={setAlasanSengketa}
+                multiline
+                style={{
+                  backgroundColor: "#F9FAFB",
+                  borderWidth: 1,
+                  borderColor: "#D1D5DB",
+                  borderRadius: 12,
+                  padding: 12,
+                  height: 92,
+                  fontSize: 14,
+                  textAlignVertical: "top",
+                  color: colors.textPrimary,
+                }}
+              />
+              <Text style={{ fontSize: 12, fontWeight: "700", color: colors.textPrimary, marginTop: 2 }}>
+                Nomor HP / WhatsApp Anda
+              </Text>
+              <TextInput
+                placeholder="Contoh: 08123456789"
+                placeholderTextColor="#6B7280"
+                value={kontakSengketa}
+                onChangeText={setKontakSengketa}
+                returnKeyType="done"
+                onSubmitEditing={Keyboard.dismiss}
+                style={{
+                  backgroundColor: "#F9FAFB",
+                  borderWidth: 1,
+                  borderColor: "#D1D5DB",
+                  borderRadius: 12,
+                  paddingHorizontal: 12,
+                  height: 46,
+                  fontSize: 14,
+                  color: colors.textPrimary,
+                }}
+              />
+              <View style={{ flexDirection: "row", gap: 10, marginTop: 4 }}>
+                <Pressable
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setShowSengketaModal(false);
+                  }}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 12,
+                    borderRadius: 12,
+                    backgroundColor: colors.surfaceSecondary,
+                    alignItems: "center",
+                  }}
+                >
+                  <Text style={{ fontWeight: "700", color: colors.textSecondary }}>Batal</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    handleKirimSengketa();
+                  }}
+                  disabled={klaimLoading}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 12,
+                    borderRadius: 12,
+                    backgroundColor: "#DC2626",
+                    alignItems: "center",
+                  }}
+                >
+                  {klaimLoading ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={{ fontWeight: "800", color: "#FFFFFF" }}>Kirim ke Admin</Text>
+                  )}
+                </Pressable>
+              </View>
+            </View>
+          </Pressable>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Modal Kamera Wajib Foto Wajah Pengklaim saat Serah-Terima */}
+      <Modal
+        visible={showHandoverCamera}
+        animationType="slide"
+        onRequestClose={() => setShowHandoverCamera(false)}
+      >
+        <SafeAreaView style={{ flex: 1, backgroundColor: "#000000" }}>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              padding: 16,
+            }}
+          >
+            <Text style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "800" }}>
+              Foto Bukti Wajah Pengklaim
+            </Text>
+            <Pressable onPress={() => setShowHandoverCamera(false)} hitSlop={8}>
+              <Ionicons name="close" size={26} color="#FFFFFF" />
+            </Pressable>
+          </View>
+
+          {fotoWajahUri ? (
+            <View style={{ flex: 1, padding: 16, justifyContent: "space-between" }}>
+              <Image
+                source={{ uri: fotoWajahUri }}
+                style={{ flex: 1, borderRadius: 16 }}
+                resizeMode="contain"
+              />
+              <View style={{ flexDirection: "row", gap: 12, marginTop: 16 }}>
+                <Pressable
+                  onPress={() => setFotoWajahUri(null)}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 14,
+                    borderRadius: 12,
+                    backgroundColor: "#374151",
+                    alignItems: "center",
+                  }}
+                >
+                  <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Foto Ulang</Text>
+                </Pressable>
+                <Pressable
+                  onPress={handleKonfirmasiSerahTerima}
+                  disabled={klaimLoading}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 14,
+                    borderRadius: 12,
+                    backgroundColor: "#059669",
+                    alignItems: "center",
+                  }}
+                >
+                  {klaimLoading ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>
+                      Simpan &amp; Serahkan
+                    </Text>
+                  )}
+                </Pressable>
+              </View>
+            </View>
+          ) : !cameraPermission?.granted ? (
+            <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 }}>
+              <Text style={{ color: "#FFFFFF", textAlign: "center" }}>
+                Izin kamera diperlukan untuk memfoto wajah pengklaim sebagai bukti serah-terima.
+              </Text>
+              <Pressable
+                onPress={() => requestCameraPermission()}
+                style={{
+                  backgroundColor: colors.primary,
+                  paddingHorizontal: 20,
+                  paddingVertical: 12,
+                  borderRadius: 12,
+                }}
+              >
+                <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>Izinkan Kamera</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={{ flex: 1 }}>
+              <CameraView
+                ref={handoverCameraRef}
+                style={{ flex: 1 }}
+                facing="back"
+                onCameraReady={() => setCameraReady(true)}
+              />
+              <View style={{ padding: 20, alignItems: "center" }}>
+                <Pressable
+                  onPress={handleAmbilFotoWajah}
+                  style={{
+                    backgroundColor: colors.primary,
+                    paddingHorizontal: 28,
+                    paddingVertical: 14,
+                    borderRadius: 9999,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                  }}
+                >
+                  <Ionicons name="camera" size={20} color="#FFFFFF" />
+                  <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>
+                    Ambil Foto Pengklaim
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
+        </SafeAreaView>
       </Modal>
     </View>
   );

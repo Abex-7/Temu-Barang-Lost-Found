@@ -15,8 +15,14 @@ const corsHeaders = {
 };
 
 interface PushRequestBody {
-  type: "new_report" | "report_update";
+  type:
+    | "new_report"
+    | "report_update"
+    | "claim_submitted"
+    | "claim_handed_over"
+    | "claim_disputed";
   reportId: string;
+  klaimId?: string;
 }
 
 Deno.serve(async (req) => {
@@ -55,7 +61,16 @@ Deno.serve(async (req) => {
     }
 
     const body = (await req.json()) as PushRequestBody;
-    if (!body?.reportId || !["new_report", "report_update"].includes(body?.type)) {
+    if (
+      !body?.reportId ||
+      ![
+        "new_report",
+        "report_update",
+        "claim_submitted",
+        "claim_handed_over",
+        "claim_disputed",
+      ].includes(body?.type)
+    ) {
       return new Response(JSON.stringify({ error: "Invalid payload" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -155,6 +170,56 @@ Deno.serve(async (req) => {
         messageBody = `Status laporan "${report.nama}" sekarang: ${statusVerif}.`;
       }
       channelId = "status-laporan";
+    } else if (body.type === "claim_submitted") {
+      if (!report.user_id) {
+        return new Response(JSON.stringify({ sent: 0, reason: "Report has no owner" }), {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const { data: ownerTokens } = await adminClient
+        .from("push_tokens")
+        .select("expo_push_token")
+        .eq("user_id", report.user_id);
+
+      targetTokens = (ownerTokens ?? []).map((t) => t.expo_push_token);
+      title = "Ada Pengajuan Klaim Baru";
+      messageBody = `Seseorang mengajukan klaim untuk barang "${report.nama}". Periksa bukti kepemilikan dan lakukan serah-terima dengan foto pengklaim.`;
+      channelId = "default";
+    } else if (body.type === "claim_handed_over") {
+      if (report.user_id !== caller.id && callerRole !== "admin") {
+        return new Response(JSON.stringify({ error: "Forbidden" }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (body.klaimId) {
+        const { data: klaimRow } = await adminClient
+          .from("klaim_barang")
+          .select("pengklaim_id")
+          .eq("id", body.klaimId)
+          .single();
+        if (klaimRow?.pengklaim_id) {
+          const { data: claimantTokens } = await adminClient
+            .from("push_tokens")
+            .select("expo_push_token")
+            .eq("user_id", klaimRow.pengklaim_id);
+          targetTokens = (claimantTokens ?? []).map((t) => t.expo_push_token);
+        }
+      }
+      title = "Serah-Terima Barang Selesai";
+      messageBody = `Klaim Anda untuk barang "${report.nama}" telah diselesaikan dengan bukti foto serah-terima.`;
+      channelId = "status-laporan";
+    } else if (body.type === "claim_disputed") {
+      const { data: adminTokens } = await adminClient
+        .from("push_tokens")
+        .select("expo_push_token")
+        .eq("role", "admin");
+
+      targetTokens = (adminTokens ?? []).map((t) => t.expo_push_token);
+      title = "Laporan Sengketa Klaim Baru";
+      messageBody = `Pemilik asli melaporkan bahwa barang "${report.nama}" diklaim oleh orang lain. Periksa bukti foto serah-terima di Dashboard Admin.`;
+      channelId = "laporan-baru";
     }
 
     const uniqueTokens = [...new Set(targetTokens)].filter((t) =>

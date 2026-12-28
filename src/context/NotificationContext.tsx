@@ -10,7 +10,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Alert, Platform } from "react-native";
+import { Alert, AppState, Platform } from "react-native";
 import {
   configureNotificationHandler,
   kirimNotifikasiLokalInstan,
@@ -20,10 +20,13 @@ import {
   resolveNotificationRoute,
 } from "../services/notificationService";
 import {
-  muatBarangAdmin,
   muatLaporanPengguna,
 } from "../services/barangService";
-import { Barang, StatusVerifikasi } from "../types/barang";
+import {
+  muatDaftarSengketaAdmin,
+  muatKlaimMasukUntukPelapor,
+} from "../services/klaimService";
+import { Barang, KlaimBarang, SengketaKlaim, StatusVerifikasi } from "../types/barang";
 
 import { useAuth } from "./AuthContext";
 
@@ -42,7 +45,13 @@ export interface InboxNotificationItem {
   id: string;
   title: string;
   body: string;
-  type: "new_report" | "report_update" | "info";
+  type:
+    | "new_report"
+    | "report_update"
+    | "claim_submitted"
+    | "claim_handed_over"
+    | "claim_disputed"
+    | "info";
   reportId?: string;
   statusVerifikasi?: StatusVerifikasi;
   createdAt: string;
@@ -110,33 +119,62 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   const [inboxLoading, setInboxLoading] = useState<boolean>(false);
   const readIdsRef = useRef<Set<string>>(new Set());
 
-  const mapBarangToInbox = useCallback(
-    (item: Barang, forAdmin: boolean): InboxNotificationItem => {
-      const sv: StatusVerifikasi = item.status_verifikasi ?? "Menunggu";
-      const id = `barang-${item.id}-${sv}`;
-      if (forAdmin) {
-        return {
-          id,
-          title: `Laporan ${item.status}: ${item.nama}`,
-          body: `${item.lokasi} • ${item.kategori} — Status verifikasi: ${sv}. Ketuk untuk memeriksa.`,
-          type: "new_report",
-          reportId: item.id,
-          statusVerifikasi: sv,
-          createdAt: item.updated_at || item.created_at || new Date().toISOString(),
-          read: readIdsRef.current.has(id) || (sv !== "Menunggu" && sv !== "Diproses"),
-        };
-      }
+  const mapSengketaToInbox = useCallback(
+    (item: SengketaKlaim): InboxNotificationItem => {
+      const id = `sengketa-${item.id}-${item.status}`;
       return {
         id,
-        title: `Status Laporan: ${sv}`,
-        body: item.catatan_admin
-          ? `"${item.nama}" (${sv}) — Catatan Admin: ${item.catatan_admin}`
-          : `Laporan "${item.nama}" di ${item.lokasi} saat ini berstatus ${sv}.`,
-        type: "report_update",
+        title: `Sengketa Klaim: ${item.barang?.nama || "Barang"}`,
+        body: `${item.alasan} — Status: ${item.status}. Ketuk untuk melihat bukti serah-terima.`,
+        type: "claim_disputed",
+        reportId: item.barang_id,
+        createdAt: item.created_at || new Date().toISOString(),
+        read: readIdsRef.current.has(id) || item.status === "Selesai",
+      };
+    },
+    []
+  );
+
+  const mapBarangToInbox = useCallback(
+    (item: Barang): InboxNotificationItem => {
+      const statusKlaim = item.status_klaim ?? "Tersedia";
+      const id = `barang-${item.id}-${statusKlaim}`;
+      return {
+        id,
+        title:
+          statusKlaim === "Diserahkan"
+            ? `Serah-Terima Selesai: ${item.nama}`
+            : `Laporan Aktif: ${item.nama}`,
+        body:
+          statusKlaim === "Diserahkan"
+            ? `Barang "${item.nama}" telah diserahkan kepada pengklaim dengan bukti foto.`
+            : `Laporan "${item.nama}" di ${item.lokasi} aktif dan tersedia untuk diklaim.`,
+        type: statusKlaim === "Diserahkan" ? "claim_handed_over" : "report_update",
         reportId: item.id,
-        statusVerifikasi: sv,
         createdAt: item.updated_at || item.created_at || new Date().toISOString(),
-        read: readIdsRef.current.has(id) || sv === "Menunggu",
+        read: readIdsRef.current.has(id) || statusKlaim === "Tersedia",
+      };
+    },
+    []
+  );
+
+  const mapKlaimMasukToInbox = useCallback(
+    (
+      item: KlaimBarang & { barang?: { id: string; nama: string } | null }
+    ): InboxNotificationItem => {
+      const id = `klaim-${item.id}-${item.status}`;
+      const namaBarang = item.barang?.nama || "Barang Temuan";
+      return {
+        id,
+        title: `Pengajuan Klaim: ${namaBarang}`,
+        body:
+          item.status === "Menunggu"
+            ? `Ada pengguna ingin mengklaim "${namaBarang}". Bukti: ${item.bukti_kepemilikan}. Ketuk untuk verifikasi & foto serah-terima.`
+            : `Klaim pada "${namaBarang}" berstatus: ${item.status}.`,
+        type: "claim_submitted",
+        reportId: item.barang_id,
+        createdAt: item.created_at || new Date().toISOString(),
+        read: readIdsRef.current.has(id) || item.status !== "Menunggu",
       };
     },
     []
@@ -150,11 +188,23 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     setInboxLoading(true);
     try {
       const isAdminRole = role === "admin";
-      const rows = isAdminRole
-        ? (await muatBarangAdmin({ statusVerifikasi: "Semua", page: 0, pageSize: 20 })).data
-        : await muatLaporanPengguna(user.id);
+      let mapped: InboxNotificationItem[] = [];
+      if (isAdminRole) {
+        mapped = (await muatDaftarSengketaAdmin()).map(mapSengketaToInbox);
+      } else {
+        const [klaimMasuk, laporanSaya] = await Promise.all([
+          muatKlaimMasukUntukPelapor(user.id).catch(() => []),
+          muatLaporanPengguna(user.id).catch(() => []),
+        ]);
+        mapped = [
+          ...klaimMasuk.map(mapKlaimMasukToInbox),
+          ...laporanSaya.map(mapBarangToInbox),
+        ].sort(
+          (a, b) =>
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+      }
 
-      const mapped = rows.map((item) => mapBarangToInbox(item, isAdminRole));
       setNotifications((prev) => {
         const liveItems = prev.filter((n) => n.id.startsWith("live-"));
         const existingIds = new Set(liveItems.map((n) => n.id));
@@ -165,7 +215,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     } finally {
       setInboxLoading(false);
     }
-  }, [user?.id, role, mapBarangToInbox]);
+  }, [user?.id, role, mapBarangToInbox, mapKlaimMasukToInbox, mapSengketaToInbox]);
 
   useEffect(() => {
     if (!authLoading && user?.id) {
@@ -174,6 +224,57 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       setNotifications([]);
     }
   }, [authLoading, user?.id, role, refreshInbox]);
+
+  // Realtime listener: langsung perbarui inbox & tampilkan banner lokal saat ada klaim / sengketa masuk
+  useEffect(() => {
+    if (authLoading || !user?.id) return;
+
+    const channel = supabase
+      .channel(`notif-realtime-${user.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: role === "admin" ? "sengketa_klaim" : "klaim_barang",
+        },
+        () => {
+          refreshInbox();
+          if (Platform.OS !== "web") {
+            kirimNotifikasiLokalInstan({
+              title:
+                role === "admin"
+                  ? "Laporan Sengketa Klaim Baru"
+                  : "Ada Pengajuan Klaim Baru",
+              body:
+                role === "admin"
+                  ? "Pemilik asli melaporkan barangnya diklaim orang lain. Ketuk untuk memeriksa."
+                  : "Seseorang mengajukan klaim pada barang Anda. Buka untuk verifikasi & foto serah-terima.",
+              channelId: role === "admin" ? "laporan-baru" : "default",
+              data: {
+                type: role === "admin" ? "claim_disputed" : "claim_submitted",
+              },
+            }).catch(() => {});
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [authLoading, user?.id, role, refreshInbox]);
+
+  // Refresh otomatis saat aplikasi kembali ke foreground
+  useEffect(() => {
+    if (authLoading || !user?.id || Platform.OS === "web") return;
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        refreshInbox();
+      }
+    });
+    return () => sub.remove();
+  }, [authLoading, user?.id, refreshInbox]);
 
   const markAsRead = useCallback((id: string) => {
     readIdsRef.current.add(id);

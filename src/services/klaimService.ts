@@ -342,3 +342,40 @@ export async function tandaiSengketaSelesaiAdmin(
 
   return data as SengketaKlaim;
 }
+
+/**
+ * Mengambil daftar klaim yang pernah diajukan oleh pengklaim tertentu (untuk Riwayat Aktivitas & Statistik Profil).
+ */
+export async function muatKlaimPengguna(
+  pengklaimId: string
+): Promise<(KlaimBarang & { barang?: { id: string; nama: string; lokasi: string; gambar?: string | null; status: string } | null })[]> {
+  if (!isSupabaseConfigured || !pengklaimId) return [];
+
+  const { data, error } = await supabase
+    .from("klaim_barang")
+    .select(
+      `
+      *,
+      barang:barang_id (
+        id,
+        nama,
+        lokasi,
+        gambar,
+        status
+      )
+    `
+    )
+    .eq("pengklaim_id", pengklaimId)
+    .order("created_at", { ascending: false })
+    .limit(50);
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  return (
+    (data as (KlaimBarang & {
+      barang?: { id: string; nama: string; lokasi: string; gambar?: string | null; status: string } | null;
+    })[]) ?? []
+  );
+}

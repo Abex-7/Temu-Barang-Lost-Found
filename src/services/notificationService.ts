@@ -161,6 +161,7 @@ export async function simpanPushTokenKeSupabase(
  * 5. Ambil ExponentPushToken melalui Notifications.getExpoPushTokenAsync()
  * 6. Simpan ke Supabase push_tokens jika user sudah login
  */
+// [UAP - Modul 6] Registrasi Expo Push Token (Device + Android Channel + Permission)
 export async function registerForPushNotificationsAsync(
   userId?: string,
   role: UserRole = "user",
@@ -349,7 +350,6 @@ export async function kirimKonfirmasiLaporanUser(
   }
 }
 
-
 export async function picuPushLaporanBaruKeAdmin(
   reportId: string,
 ): Promise<{ ok: boolean; detail?: string }> {
@@ -455,6 +455,7 @@ export async function picuPushPerubahanStatusKeUser(
       },
     }));
 
+    // [Modul 3] Async/Await & Fetch API Eksternal (Expo Push API)
     const res = await fetch("https://exp.host/--/api/v2/push/send", {
       method: "POST",
       headers: {
@@ -578,6 +579,7 @@ export async function picuPushSengketaKeAdmin(
  */
 
 // Halaman Perutean
+// [Modul 6] Routing Notifikasi Berbasis Role & Payload
 export function resolveNotificationRoute(
   rawData: unknown,
   role: UserRole,

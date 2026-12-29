@@ -1,5 +1,5 @@
-import React, { useRef, useCallback } from "react";
 import { Image, ImageProps } from "expo-image";
+import { useCallback, useRef } from "react";
 
 const ENABLE_PERF_LOGS = __DEV__;
 
@@ -20,6 +20,7 @@ function getShortImageLabel(uri: string, label?: string): string {
  * Komponen gambar teroptimasi berbasis expo-image dengan memory + disk caching,
  * transisi halus, dan pengukuran cold vs warm load time saat __DEV__.
  */
+// [Modul 5] Two-Tier Image Caching (Memory + Disk) via expo-image
 export default function CachedBarangImage({
   uri,
   label,

@@ -6,15 +6,21 @@ import { colors } from "../styles/styles";
 interface LogoProps {
   variant?: "full" | "icon" | "wordmark";
   size?: "small" | "medium" | "large";
+  showSubtitle?: boolean;
 }
 
 /**
- * Komponen Logo Resmi Temu Barang
- * Menampilkan simbol Kaca Pembesar & Pin Lokasi dengan tipografi bersih TEMU BARANG.
+ * Komponen Logo Resmi Temu Barang:
+ * Rounded-square search badge Maroon (#581825) + Wordmark TemuBarang.
  */
-export default function Logo({ variant = "full", size = "medium" }: LogoProps) {
-  const iconSize = size === "small" ? 36 : size === "large" ? 56 : 42;
-  const pinIconSize = size === "small" ? 18 : size === "large" ? 28 : 22;
+export default function Logo({
+  variant = "full",
+  size = "medium",
+  showSubtitle = true,
+}: LogoProps) {
+  const iconSize = size === "small" ? 34 : size === "large" ? 48 : 40;
+  const searchSize = size === "small" ? 18 : size === "large" ? 26 : 21;
+  const titleFontSize = size === "small" ? 17 : size === "large" ? 23 : 20;
 
   const renderIconMark = () => (
     <View
@@ -23,20 +29,11 @@ export default function Logo({ variant = "full", size = "medium" }: LogoProps) {
         {
           width: iconSize,
           height: iconSize,
-          borderRadius: iconSize * 0.28,
+          borderRadius: Math.round(iconSize * 0.28),
         },
       ]}
     >
-      <View style={styles.iconInner}>
-        <Ionicons name="location" size={pinIconSize} color="#FFFFFF" />
-        <View style={styles.searchAccentWrap}>
-          <Ionicons
-            name="search"
-            size={pinIconSize * 0.65}
-            color={colors.primary}
-          />
-        </View>
-      </View>
+      <Ionicons name="search" size={searchSize} color="#FFFFFF" />
     </View>
   );
 
@@ -44,16 +41,16 @@ export default function Logo({ variant = "full", size = "medium" }: LogoProps) {
     return renderIconMark();
   }
 
-  const titleFontSize = size === "small" ? 18 : size === "large" ? 26 : 22;
-
   return (
     <View style={styles.container}>
       {renderIconMark()}
-
       <View style={styles.textWrap}>
-        <Text style={[styles.titleMain, { fontSize: titleFontSize }]}>
-          TEMU<Text style={styles.titleDark}>BARANG</Text>
+        <Text style={[styles.titleDark, { fontSize: titleFontSize }]}>
+          Temu<Text style={styles.titleMain}>Barang</Text>
         </Text>
+        {showSubtitle && (
+          <Text style={styles.subtitle}>Lost &amp; Found Kampus</Text>
+        )}
       </View>
     </View>
   );
@@ -69,42 +66,28 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary,
     alignItems: "center",
     justifyContent: "center",
-    borderWidth: 1.5,
-    borderColor: "rgba(251, 234, 235, 0.4)",
     shadowColor: colors.primary,
     shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.22,
-    shadowRadius: 5,
+    shadowOpacity: 0.2,
+    shadowRadius: 6,
     elevation: 3,
-  },
-  iconInner: {
-    position: "relative",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  searchAccentWrap: {
-    position: "absolute",
-    top: -2,
-    right: -4,
-    backgroundColor: "#FFFFFF",
-    borderRadius: 8,
-    padding: 1.5,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.15,
-    shadowRadius: 2,
-    elevation: 2,
   },
   textWrap: {
     justifyContent: "center",
   },
+  titleDark: {
+    fontWeight: "900",
+    color: colors.textPrimary,
+    letterSpacing: -0.5,
+  },
   titleMain: {
     fontWeight: "900",
     color: colors.primary,
-    letterSpacing: -0.6,
   },
-  titleDark: {
-    color: colors.primaryDark,
-    fontWeight: "800",
+  subtitle: {
+    fontSize: 10.5,
+    fontWeight: "600",
+    color: colors.textSecondary,
+    marginTop: -1,
   },
 });

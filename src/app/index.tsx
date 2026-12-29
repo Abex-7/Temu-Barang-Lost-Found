@@ -1,61 +1,47 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
   View,
   Text,
-  ScrollView,
+  TextInput,
   FlatList,
   Pressable,
   RefreshControl,
   ActivityIndicator,
   useWindowDimensions,
   Platform,
+  StyleSheet,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import SearchBar from "../components/SearchBar";
 import BarangCard from "../components/BarangCard";
 import Loading from "../components/Loading";
 import ErrorMessage from "../components/ErrorMessage";
 import Logo from "../components/Logo";
+import UserBottomNav from "../components/UserBottomNav";
+import FilterSheetModal, { FilterValues } from "../components/FilterSheetModal";
 import {
   muatBarangTerpaginasi,
   muatRingkasanJumlahBarang,
 } from "../services/barangService";
-import { Barang, StatusBarang } from "../types/barang";
+import { Barang } from "../types/barang";
 import { useAuth } from "../context/AuthContext";
 import { useNotifications } from "../context/NotificationContext";
-import { styles, colors } from "../styles/styles";
-
-// Pilihan tab status
-type Tab = "Semua" | StatusBarang;
-// Array of object
-// Kategori barang dengan icon pendukung bergaya DoorDash
-const KATEGORI_LIST = [
-  { id: "Semua", label: "Semua", icon: "grid-outline" },
-  { id: "Kunci", label: "Kunci", icon: "key-outline" },
-  { id: "Dompet", label: "Dompet", icon: "wallet-outline" },
-  { id: "Elektronik", label: "Elektronik", icon: "phone-portrait-outline" },
-  { id: "Tas", label: "Tas", icon: "briefcase-outline" },
-  { id: "Dokumen", label: "Dokumen", icon: "card-outline" },
-  { id: "Aksesoris", label: "Aksesoris", icon: "watch-outline" },
-  { id: "Lainnya", label: "Lainnya", icon: "cube-outline" },
-];
+import { useSavedItems } from "../context/SavedItemsContext";
+import { colors } from "../styles/styles";
 
 const PAGE_SIZE = 18;
 
 export default function Index() {
   const router = useRouter();
-  const { isAdmin } = useAuth();
+  const { user, profile, isAdmin } = useAuth();
   const { unreadCount } = useNotifications();
+  const { isSaved, toggleSaved } = useSavedItems();
   const { width } = useWindowDimensions();
 
-  // Grid responsif: 1 kolom di HP, 2 kolom di tablet, 3 kolom di desktop web
-  const numColumns = width >= 1100 ? 3 : width >= 640 ? 2 : 1;
-  //useState nyimpan data yg tampil
-  // STATE data feed vertikal terpaginasi (mendukung 100.000+ data dengan lancar)
+  const numColumns = width >= 1100 ? 3 : 2;
+
   const [items, setItems] = useState<Barang[]>([]);
-  const [totalTabCount, setTotalTabCount] = useState<number>(0);
   const [totalDitemukan, setTotalDitemukan] = useState<number>(0);
   const [totalDicari, setTotalDicari] = useState<number>(0);
   const [page, setPage] = useState<number>(0);
@@ -66,13 +52,21 @@ export default function Index() {
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // STATE filter tampilan + debounce search
   const [keyword, setKeyword] = useState<string>("");
   const [debouncedKeyword, setDebouncedKeyword] = useState<string>("");
-  const [tab, setTab] = useState<Tab>("Semua");
-  const [kategoriTerpilih, setKategoriTerpilih] = useState<string>("Semua");
-  const [disimpan, setDisimpan] = useState<string[]>([]);
-  const nomorPermintaan = useRef<number>(0);
+  const [showFilter, setShowFilter] = useState<boolean>(false);
+  const [filters, setFilters] = useState<FilterValues>({
+    status: "Semua",
+    kategori: "Semua",
+    lokasi: "Semua Lokasi",
+    sortOrder: "terbaru",
+  });
+
+  const displayName =
+    profile?.nama ||
+    (user?.user_metadata?.callsign as string) ||
+    (user?.user_metadata?.nama as string) ||
+    "Mahasiswa";
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -81,9 +75,15 @@ export default function Index() {
     return () => clearTimeout(timer);
   }, [keyword]);
 
+  const effectiveKeyword = useMemo(() => {
+    const parts: string[] = [];
+    if (debouncedKeyword.trim()) parts.push(debouncedKeyword.trim());
+    if (filters.lokasi !== "Semua Lokasi") parts.push(filters.lokasi);
+    return parts.join(" ");
+  }, [debouncedKeyword, filters.lokasi]);
+
   const ambilHalamanAwal = useCallback(
     async (isRefresh: boolean = false) => {
-      const nomor = ++nomorPermintaan.current;
       if (isRefresh) {
         setRefreshing(true);
       } else {
@@ -93,30 +93,29 @@ export default function Index() {
 
       try {
         const [ringkasan, resFeed] = await Promise.all([
-          debouncedKeyword.trim()
-            ? null
-            : muatRingkasanJumlahBarang("", kategoriTerpilih),
+          muatRingkasanJumlahBarang(effectiveKeyword, filters.kategori),
           muatBarangTerpaginasi({
-            status: tab,
-            keyword: debouncedKeyword,
-            kategori: kategoriTerpilih,
+            status: filters.status,
+            keyword: effectiveKeyword,
+            kategori: filters.kategori,
             page: 0,
             pageSize: PAGE_SIZE,
           }),
         ]);
 
-        if (nomor !== nomorPermintaan.current) return;
+        setTotalDitemukan(ringkasan.ditemukan);
+        setTotalDicari(ringkasan.dicari);
 
-        const jumlah = resFeed.ringkasan ?? ringkasan;
-        setTotalDitemukan(jumlah?.ditemukan ?? 0);
-        setTotalDicari(jumlah?.dicari ?? 0);
+        const sortedData =
+          filters.sortOrder === "terlama"
+            ? [...resFeed.data].reverse()
+            : resFeed.data;
 
-        setItems(resFeed.data);
-        setTotalTabCount(resFeed.totalCount);
+        setItems(sortedData);
         setPage(0);
         setHasMore(resFeed.hasMore);
       } catch (e) {
-        if (!isRefresh && nomor === nomorPermintaan.current) {
+        if (!isRefresh) {
           setError(
             e instanceof Error
               ? e.message
@@ -124,38 +123,29 @@ export default function Index() {
           );
         }
       } finally {
-        if (nomor === nomorPermintaan.current) {
-          setLoading(false);
-          setRefreshing(false);
-        }
+        setLoading(false);
+        setRefreshing(false);
       }
     },
-    [debouncedKeyword, kategoriTerpilih, tab]
+    [effectiveKeyword, filters]
   );
 
   useEffect(() => {
     ambilHalamanAwal(false);
   }, [ambilHalamanAwal]);
 
-  const muat = () => ambilHalamanAwal(false);
-  const handleRefresh = useCallback(() => {
-    ambilHalamanAwal(true);
-  }, [ambilHalamanAwal]);
-
   const muatLebihBanyak = async () => {
     if (loadingMore || !hasMore || loading) return;
     setLoadingMore(true);
-    const nomor = nomorPermintaan.current;
     try {
       const nextPage = page + 1;
       const res = await muatBarangTerpaginasi({
-        status: tab,
-        keyword: debouncedKeyword,
-        kategori: kategoriTerpilih,
+        status: filters.status,
+        keyword: effectiveKeyword,
+        kategori: filters.kategori,
         page: nextPage,
         pageSize: PAGE_SIZE,
       });
-      if (nomor !== nomorPermintaan.current) return;
       setItems((prev) => {
         const ids = new Set(prev.map((item) => item.id));
         const unik = res.data.filter((item) => !ids.has(item.id));
@@ -164,7 +154,7 @@ export default function Index() {
       setPage(nextPage);
       setHasMore(res.hasMore);
     } catch {
-      // Abaikan error load more latar
+      // Abaikan error latar
     } finally {
       setLoadingMore(false);
     }
@@ -177,22 +167,14 @@ export default function Index() {
     [router]
   );
 
-  const toggleSimpan = useCallback((id: string) => {
-    setDisimpan((sebelumnya) =>
-      sebelumnya.includes(id)
-        ? sebelumnya.filter((item) => item !== id)
-        : [...sebelumnya, id]
-    );
-  }, []);
-
   const keyExtractor = useCallback((item: Barang) => item.id, []);
 
   const itemWrapperStyle = useMemo(
     () => ({
       flex: 1 / numColumns,
       maxWidth: `${100 / numColumns}%` as `${number}%`,
-      paddingHorizontal: numColumns > 1 ? 6 : 0,
-      marginBottom: 14,
+      paddingHorizontal: 5,
+      marginBottom: 12,
     }),
     [numColumns]
   );
@@ -203,237 +185,172 @@ export default function Index() {
         <BarangCard
           barang={item}
           fullWidth
-          disimpan={disimpan.includes(item.id)}
+          disimpan={isSaved(item.id)}
           onPress={bukaDetail}
-          onToggleSimpan={toggleSimpan}
+          onToggleSimpan={toggleSaved}
         />
       </View>
     ),
-    [itemWrapperStyle, disimpan, bukaDetail, toggleSimpan]
+    [itemWrapperStyle, isSaved, bukaDetail, toggleSaved]
   );
 
-  const laporBarang = () => {
-    router.push("/barang/tambah");
-  };
+  const renderDashboardHeader = () => (
+    <View style={dashStyles.headerBlock}>
+      {/* Greeting */}
+      <Text style={dashStyles.greeting}>Halo, {displayName}!</Text>
+      <View style={dashStyles.locationRow}>
+        <Ionicons name="location-outline" size={14} color={colors.textSecondary} />
+        <Text style={dashStyles.locationText}>
+          Universitas Muhammadiyah Malang
+        </Text>
+      </View>
 
-  const judulSection =
-    tab === "Ditemukan"
-      ? "Ditemukan di sekitar kampus"
-      : tab === "Dicari"
-      ? "Sedang dicari pemiliknya"
-      : "Laporan Terbaru Kampus";
-
-  return (
-    <SafeAreaView style={styles.screen} edges={["top"]}>
-      {/* 1. Header Minimalis & Modern: TEMU BARANG */}
-      <View style={styles.header}>
-        <View style={styles.headerTopRow}>
-          {/* Logo TEMU BARANG (tanpa Lost&Found) */}
-          <Logo variant="full" size="medium" />
-
-          {/* Shortcut Notifikasi & Profil */}
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            {isAdmin && (
-              <Pressable
-                onPress={() => router.replace("/admin" as any)}
-                hitSlop={8}
-                style={{
-                  backgroundColor: colors.primary,
-                  paddingHorizontal: 10,
-                  paddingVertical: 6,
-                  borderRadius: 9999,
-                }}
-              >
-                <Text style={{ fontSize: 11, fontWeight: "800", color: "#FFFFFF" }}>
-                  Dashboard Admin
-                </Text>
-              </Pressable>
-            )}
-
-            <Pressable
-              onPress={() => router.push("/notifikasi" as any)}
-              hitSlop={8}
-              style={{
-                width: 38,
-                height: 38,
-                borderRadius: 19,
-                backgroundColor: colors.secondaryTint,
-                alignItems: "center",
-                justifyContent: "center",
-                borderWidth: 1,
-                borderColor: colors.secondaryTintBorder,
-              }}
-            >
-              <Ionicons
-                name="notifications-outline"
-                size={19}
-                color={colors.primary}
-              />
-              {unreadCount > 0 && (
-                <View
-                  style={{
-                    position: "absolute",
-                    top: -2,
-                    right: -2,
-                    minWidth: 17,
-                    height: 17,
-                    borderRadius: 9,
-                    backgroundColor: "#DC2626",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    paddingHorizontal: 4,
-                    borderWidth: 1.5,
-                    borderColor: "#FFFFFF",
-                  }}
-                >
-                  <Text style={{ color: "#FFFFFF", fontSize: 9, fontWeight: "900" }}>
-                    {unreadCount > 9 ? "9+" : unreadCount}
-                  </Text>
-                </View>
-              )}
+      {/* Search + Dark Filter Button */}
+      <View style={dashStyles.searchRow}>
+        <View style={dashStyles.searchInputWrap}>
+          <Ionicons name="search" size={18} color={colors.textMuted} />
+          <TextInput
+            style={dashStyles.searchInput}
+            placeholder="Cari nama barang, lokasi..."
+            placeholderTextColor={colors.textMuted}
+            value={keyword}
+            onChangeText={setKeyword}
+            returnKeyType="search"
+          />
+          {keyword.length > 0 ? (
+            <Pressable onPress={() => setKeyword("")} hitSlop={8}>
+              <Ionicons name="close-circle" size={17} color={colors.textMuted} />
             </Pressable>
+          ) : null}
+        </View>
 
-            <Pressable
-              onPress={() => router.push("/profil")}
-              hitSlop={8}
-              style={{
-                width: 38,
-                height: 38,
-                borderRadius: 19,
-                backgroundColor: colors.surfaceSecondary,
-                alignItems: "center",
-                justifyContent: "center",
-                borderWidth: 1,
-                borderColor: colors.borderLight,
-              }}
-            >
-              <Ionicons name="person-outline" size={19} color={colors.primary} />
-            </Pressable>
-          </View>
+        <Pressable
+          onPress={() => setShowFilter(true)}
+          style={dashStyles.filterBtn}
+        >
+          <Ionicons name="options-outline" size={20} color="#FFFFFF" />
+        </Pressable>
+      </View>
+
+      {/* Dark Hero Banner (Sesuai 03_dashboard.png dengan aksen Maroon) */}
+      <View style={dashStyles.heroBanner}>
+        <View style={dashStyles.heroContent}>
+          <Text style={dashStyles.heroKicker}>LOST &amp; FOUND UMM</Text>
+          <Text style={dashStyles.heroTitle}>
+            Barang hilang?{"\n"}Temukan kembali.
+          </Text>
+          <Text style={dashStyles.heroSub}>
+            Laporkan atau bantu teman kampus menemukan barangnya.
+          </Text>
+          <Pressable
+            style={dashStyles.heroCta}
+            onPress={() => router.push("/barang/tambah")}
+          >
+            <Text style={dashStyles.heroCtaText}>Buat laporan</Text>
+            <Ionicons name="arrow-forward" size={14} color="#FFFFFF" />
+          </Pressable>
+        </View>
+        <View style={dashStyles.heroArt}>
+          <Ionicons name="archive-outline" size={44} color={colors.secondaryTint} />
         </View>
       </View>
 
-      {/* 2. Search Bar Bergaya DoorDash Full-Pill */}
-      <SearchBar
-        value={keyword}
-        onChangeText={setKeyword}
-        onFilterPress={() => {
-          if (kategoriTerpilih !== "Semua") setKategoriTerpilih("Semua");
-        }}
-      />
-
-      {/* 3. DoorDash Category Chips Carousel (Horizontal Scroll) */}
-      <View>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.categoryCarousel}
+      {/* 2 Quick Cards: Barang dicari & Ditemukan */}
+      <View style={dashStyles.quickRow}>
+        <Pressable
+          style={dashStyles.quickCard}
+          onPress={() =>
+            router.push({ pathname: "/jelajahi" as any, params: { status: "Dicari" } })
+          }
         >
-          {KATEGORI_LIST.map((kat) => { //loop tombol kategori
-            const isAktif = kategoriTerpilih === kat.id;
-            return (
-              <Pressable
-                key={kat.id}
-                style={[
-                  styles.categoryChip,
-                  isAktif && styles.categoryChipActive,
-                ]}
-                onPress={() => setKategoriTerpilih(kat.id)}
-              >
-                <Ionicons
-                  name={kat.icon as any}
-                  size={15}
-                  color={isAktif ? colors.textInverted : colors.primary}
-                />
-                <Text
-                  style={[
-                    styles.categoryChipText,
-                    isAktif && styles.categoryChipTextActive,
-                  ]}
-                >
-                  {kat.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+          <View style={[dashStyles.quickIcon, { backgroundColor: colors.statusLostBg }]}>
+            <Ionicons name="search" size={18} color={colors.statusLostText} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={dashStyles.quickTitle}>Barang dicari</Text>
+            <Text style={dashStyles.quickSub}>
+              {totalDicari.toLocaleString("id-ID")} laporan hilang
+            </Text>
+          </View>
+        </Pressable>
+
+        <Pressable
+          style={dashStyles.quickCard}
+          onPress={() =>
+            router.push({ pathname: "/jelajahi" as any, params: { status: "Ditemukan" } })
+          }
+        >
+          <View style={[dashStyles.quickIcon, { backgroundColor: colors.statusFoundBg }]}>
+            <Ionicons name="archive-outline" size={18} color={colors.statusFoundText} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={dashStyles.quickTitle}>Ditemukan</Text>
+            <Text style={dashStyles.quickSub}>
+              {totalDitemukan.toLocaleString("id-ID")} barang temuan
+            </Text>
+          </View>
+        </Pressable>
       </View>
 
-      {/* 4. Filter Status Bar Bergaya Pill (Konsisten dengan Admin) */}
-      <View
-        style={{
-          flexDirection: "row",
-          gap: 8,
-          paddingHorizontal: 16,
-          paddingVertical: 10,
-          backgroundColor: colors.surface,
-          borderBottomWidth: 1,
-          borderBottomColor: colors.borderLight,
-        }}
-      >
-        {(
-          [
-            { id: "Semua" as Tab, label: "Semua Status" },
-            { id: "Dicari" as Tab, label: `📢 Dicari (${totalDicari.toLocaleString("id-ID")})` },
-            { id: "Ditemukan" as Tab, label: `✓ Ditemukan (${totalDitemukan.toLocaleString("id-ID")})` },
-          ]
-        ).map((item) => {
-          const active = tab === item.id;
-          return (
+      {/* Section Header: Laporan terbaru */}
+      <View style={dashStyles.sectionRow}>
+        <Text style={dashStyles.sectionTitle}>Laporan terbaru</Text>
+        <Pressable onPress={() => router.push("/jelajahi" as any)} hitSlop={8}>
+          <Text style={dashStyles.seeAll}>Lihat semua</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+
+  return (
+    <SafeAreaView style={dashStyles.screen} edges={["top"]}>
+      {/* Top App Bar */}
+      <View style={dashStyles.topBar}>
+        <Logo variant="full" size="small" />
+
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          {isAdmin ? (
             <Pressable
-              key={item.id}
-              onPress={() => setTab(item.id)}
-              style={{
-                flex: item.id === "Semua" ? 0.9 : 1.05,
-                paddingVertical: 8,
-                paddingHorizontal: 10,
-                borderRadius: 9999,
-                backgroundColor: active ? colors.primary : colors.surfaceSecondary,
-                borderWidth: 1,
-                borderColor: active ? colors.primary : colors.borderLight,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
+              onPress={() => router.replace("/admin" as any)}
+              style={dashStyles.adminPill}
             >
-              <Text
-                numberOfLines={1}
-                style={{
-                  fontSize: 12,
-                  fontWeight: "700",
-                  color: active ? "#FFFFFF" : colors.textSecondary,
-                }}
-              >
-                {item.label}
-              </Text>
+              <Text style={dashStyles.adminPillText}>Admin</Text>
             </Pressable>
-          );
-        })}
+          ) : null}
+
+          <Pressable
+            onPress={() => router.push("/notifikasi" as any)}
+            style={dashStyles.bellBtn}
+            hitSlop={8}
+          >
+            <Ionicons
+              name="notifications-outline"
+              size={20}
+              color={colors.textPrimary}
+            />
+            {unreadCount > 0 ? <View style={dashStyles.unreadDot} /> : null}
+          </Pressable>
+        </View>
       </View>
 
-      {/* 5. Main Vertical Feed Area (Scroll ke Bawah + Grid Responsif + Infinite Scroll) */}
       {loading ? (
         <View style={{ flex: 1 }}>
-          <Loading pesan="Mengambil data barang kampus..." />
+          <Loading pesan="Memuat laporan kampus..." />
         </View>
       ) : error ? (
         <View style={{ flex: 1 }}>
-          <ErrorMessage pesan={error} onUlangi={muat} />
+          <ErrorMessage pesan={error} onUlangi={() => ambilHalamanAwal(false)} />
         </View>
       ) : (
+        // [UAP - Modul 2 & 5] FlatList Virtualization & Infinite Scroll
         <FlatList
-          key={`feed-cols-${numColumns}`}
+          key={`dash-cols-${numColumns}`}
           data={items}
           keyExtractor={keyExtractor}
           numColumns={numColumns}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={[
-            styles.scrollContent,
-            { paddingHorizontal: numColumns > 1 ? 10 : 16 },
-          ]}
-          columnWrapperStyle={
-            numColumns > 1 ? { justifyContent: "flex-start" } : undefined
-          }
+          contentContainerStyle={dashStyles.listContent}
           initialNumToRender={8}
           maxToRenderPerBatch={6}
           windowSize={5}
@@ -444,57 +361,19 @@ export default function Index() {
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              onRefresh={handleRefresh}
+              onRefresh={() => ambilHalamanAwal(true)}
               colors={[colors.primary]}
               tintColor={colors.primary}
             />
           }
-          ListHeaderComponent={
-            items.length > 0 ? (
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  marginTop: 14,
-                  marginBottom: 12,
-                  paddingHorizontal: numColumns > 1 ? 6 : 2,
-                }}
-              >
-                <View style={styles.sectionTitleRow}>
-                  <Text style={styles.sectionTitle}>{judulSection}</Text>
-                  <View style={styles.sectionCountBadge}>
-                    <Text style={styles.sectionCountText}>
-                      {totalTabCount.toLocaleString("id-ID")}
-                    </Text>
-                  </View>
-                </View>
-
-                <Text
-                  style={{
-                    fontSize: 12,
-                    color: colors.textSecondary,
-                    fontWeight: "600",
-                  }}
-                >
-                  Menampilkan {items.length.toLocaleString("id-ID")}
-                </Text>
-              </View>
-            ) : undefined
-          }
+          ListHeaderComponent={renderDashboardHeader()}
           renderItem={renderBarangItem}
           ListEmptyComponent={
-            <View style={styles.emptyContainer}>
-              <View style={styles.emptyIconWrap}>
-                <Ionicons name="search" size={26} color={colors.primary} />
-              </View>
-              <Text style={styles.emptyTitle}>Barang Tidak Ditemukan</Text>
-              <Text style={styles.emptySubtitle}>
-                {keyword.trim().length > 0
-                  ? `Tidak ada barang yang cocok dengan "${keyword}". Coba kata kunci lain.`
-                  : kategoriTerpilih !== "Semua"
-                  ? `Belum ada barang di kategori "${kategoriTerpilih}".`
-                  : "Belum ada laporan barang yang sesuai."}
+            <View style={dashStyles.emptyBox}>
+              <Ionicons name="search-outline" size={30} color={colors.primary} />
+              <Text style={dashStyles.emptyTitle}>Belum ada laporan cocok</Text>
+              <Text style={dashStyles.emptySub}>
+                Coba ubah kata kunci atau reset filter pencarian Anda.
               </Text>
             </View>
           }
@@ -506,32 +385,9 @@ export default function Index() {
                 ) : (
                   <Pressable
                     onPress={muatLebihBanyak}
-                    style={{
-                      backgroundColor: colors.secondaryTint,
-                      borderWidth: 1,
-                      borderColor: colors.secondaryTintBorder,
-                      paddingHorizontal: 20,
-                      paddingVertical: 10,
-                      borderRadius: 9999,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 6,
-                    }}
+                    style={dashStyles.loadMoreBtn}
                   >
-                    <Ionicons
-                      name="chevron-down-circle-outline"
-                      size={18}
-                      color={colors.primary}
-                    />
-                    <Text
-                      style={{
-                        color: colors.primary,
-                        fontSize: 13,
-                        fontWeight: "700",
-                      }}
-                    >
-                      Muat Lebih Banyak
-                    </Text>
+                    <Text style={dashStyles.loadMoreText}>Muat lebih banyak</Text>
                   </Pressable>
                 )}
               </View>
@@ -540,99 +396,257 @@ export default function Index() {
         />
       )}
 
-      {/* 6. DoorDash Bottom Dock: Floating CTA Pill Button + Bottom Tab Bar */}
-      <View style={styles.bottomNavWrapper}>
-        <Pressable
-          style={styles.tombol}
-          onPress={laporBarang}
-          android_ripple={{ color: "rgba(255, 255, 255, 0.2)" }}
-        >
-          <Ionicons name="add-circle" size={18} color="#FFFFFF" />
-          <Text style={styles.tombolText}>+ Laporkan Barang Baru</Text>
-        </Pressable>
+      <UserBottomNav active="beranda" />
 
-        <View style={styles.bottomTabBar}>
-          <Pressable
-            style={styles.bottomTabItem}
-            onPress={() => {
-              setTab("Semua");
-              setKategoriTerpilih("Semua");
-            }}
-            hitSlop={6}
-          >
-            <Ionicons
-              name={tab === "Semua" ? "grid" : "grid-outline"}
-              size={20}
-              color={tab === "Semua" ? colors.primary : colors.textSecondary}
-            />
-            <Text
-              style={[
-                styles.bottomTabLabel,
-                tab === "Semua" && styles.bottomTabLabelAktif,
-              ]}
-            >
-              Semua
-            </Text>
-          </Pressable>
-
-          <Pressable
-            style={styles.bottomTabItem}
-            onPress={() => setTab("Dicari")}
-            hitSlop={6}
-          >
-            <Ionicons
-              name={tab === "Dicari" ? "megaphone" : "megaphone-outline"}
-              size={20}
-              color={tab === "Dicari" ? colors.primary : colors.textSecondary}
-            />
-            <Text
-              style={[
-                styles.bottomTabLabel,
-                tab === "Dicari" && styles.bottomTabLabelAktif,
-              ]}
-            >
-              Dicari
-            </Text>
-          </Pressable>
-
-          <Pressable
-            style={styles.bottomTabItem}
-            onPress={() => setTab("Ditemukan")}
-            hitSlop={6}
-          >
-            <Ionicons
-              name={
-                tab === "Ditemukan"
-                  ? "checkmark-circle"
-                  : "checkmark-circle-outline"
-              }
-              size={20}
-              color={tab === "Ditemukan" ? colors.primary : colors.textSecondary}
-            />
-            <Text
-              style={[
-                styles.bottomTabLabel,
-                tab === "Ditemukan" && styles.bottomTabLabelAktif,
-              ]}
-            >
-              Ditemukan
-            </Text>
-          </Pressable>
-
-          <Pressable
-            style={styles.bottomTabItem}
-            onPress={() => router.push("/profil")}
-            hitSlop={6}
-          >
-            <Ionicons
-              name="person-outline"
-              size={20}
-              color={colors.textSecondary}
-            />
-            <Text style={styles.bottomTabLabel}>Profil</Text>
-          </Pressable>
-        </View>
-      </View>
+      <FilterSheetModal
+        visible={showFilter}
+        onClose={() => setShowFilter(false)}
+        values={filters}
+        onApply={setFilters}
+      />
     </SafeAreaView>
   );
 }
+
+const dashStyles = StyleSheet.create({
+  screen: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
+  topBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    backgroundColor: colors.background,
+  },
+  adminPill: {
+    backgroundColor: colors.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 9999,
+  },
+  adminPillText: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontWeight: "800",
+  },
+  bellBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    alignItems: "center",
+    justifyContent: "center",
+    position: "relative",
+  },
+  unreadDot: {
+    position: "absolute",
+    top: 9,
+    right: 9,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.primary,
+    borderWidth: 1.5,
+    borderColor: colors.surface,
+  },
+  listContent: {
+    paddingHorizontal: 11,
+    paddingBottom: 24,
+  },
+  headerBlock: {
+    paddingHorizontal: 5,
+  },
+  greeting: {
+    fontSize: 22,
+    fontWeight: "900",
+    color: colors.textPrimary,
+    letterSpacing: -0.5,
+    marginTop: 4,
+  },
+  locationRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginTop: 3,
+    marginBottom: 14,
+  },
+  locationText: {
+    fontSize: 12.5,
+    color: colors.textSecondary,
+    fontWeight: "500",
+  },
+  searchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginBottom: 16,
+  },
+  searchInputWrap: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    height: 46,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 13.5,
+    color: colors.textPrimary,
+  },
+  filterBtn: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: colors.darkHero,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  heroBanner: {
+    backgroundColor: colors.darkHero,
+    borderRadius: 22,
+    padding: 18,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 14,
+    overflow: "hidden",
+  },
+  heroContent: {
+    flex: 1,
+    paddingRight: 10,
+  },
+  heroKicker: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: colors.secondaryTint,
+    letterSpacing: 0.8,
+    marginBottom: 6,
+  },
+  heroTitle: {
+    fontSize: 19,
+    fontWeight: "900",
+    color: "#FFFFFF",
+    lineHeight: 24,
+    letterSpacing: -0.3,
+  },
+  heroSub: {
+    fontSize: 11.5,
+    color: "rgba(255,255,255,0.72)",
+    marginTop: 6,
+    marginBottom: 14,
+    lineHeight: 16,
+  },
+  heroCta: {
+    alignSelf: "flex-start",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: colors.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 9999,
+  },
+  heroCtaText: {
+    color: "#FFFFFF",
+    fontSize: 12.5,
+    fontWeight: "800",
+  },
+  heroArt: {
+    width: 82,
+    height: 82,
+    borderRadius: 41,
+    backgroundColor: "rgba(251, 234, 235, 0.12)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  quickRow: {
+    flexDirection: "row",
+    gap: 10,
+    marginBottom: 18,
+  },
+  quickCard: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    backgroundColor: colors.surface,
+    borderRadius: 16,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  quickIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  quickTitle: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: colors.textPrimary,
+  },
+  quickSub: {
+    fontSize: 11,
+    color: colors.textSecondary,
+    marginTop: 1,
+  },
+  sectionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 10,
+  },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: "900",
+    color: colors.textPrimary,
+    letterSpacing: -0.3,
+  },
+  seeAll: {
+    fontSize: 12.5,
+    fontWeight: "800",
+    color: colors.primary,
+  },
+  emptyBox: {
+    alignItems: "center",
+    paddingVertical: 36,
+    paddingHorizontal: 24,
+  },
+  emptyTitle: {
+    fontSize: 15,
+    fontWeight: "800",
+    color: colors.textPrimary,
+    marginTop: 10,
+  },
+  emptySub: {
+    fontSize: 12.5,
+    color: colors.textSecondary,
+    textAlign: "center",
+    marginTop: 4,
+  },
+  loadMoreBtn: {
+    backgroundColor: colors.secondaryTint,
+    borderWidth: 1,
+    borderColor: colors.secondaryTintBorder,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+    borderRadius: 9999,
+  },
+  loadMoreText: {
+    color: colors.primary,
+    fontSize: 12.5,
+    fontWeight: "800",
+  },
+});

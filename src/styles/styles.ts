@@ -44,10 +44,12 @@ export const colors = {
   statusLostText: "#DC2626",  // Vibrant red text
   statusLostBorder: "#FECACA",
 
-  // 8. Functional
+  // 8. Functional & Hero Dark
   danger: "#EF4444",
   success: "#10B981",
   warning: "#F59E0B",
+  darkHero: "#1F2227",
+  darkHeroSecondary: "#2C3037",
 };
 
 // ============================================================================

@@ -1,1002 +1,737 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   View,
   Text,
   ScrollView,
   Pressable,
-  Alert,
   ActivityIndicator,
   Platform,
+  StyleSheet,
 } from "react-native";
-import CachedBarangImage from "../components/CachedBarangImage";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import * as Device from "expo-device";
+import * as Clipboard from "expo-clipboard";
 import { colors } from "../styles/styles";
 import { useAuth } from "../context/AuthContext";
-import { muatLaporanPengguna, getGambarBarang } from "../services/barangService";
-import { Barang } from "../types/barang";
+import { useNotifications } from "../context/NotificationContext";
+import { useSavedItems } from "../context/SavedItemsContext";
+import { muatLaporanPengguna } from "../services/barangService";
+import { muatKlaimPengguna } from "../services/klaimService";
+import {
+  kirimNotifikasiLokalInstan,
+  jadwalkanNotifikasiLokalTertunda,
+  batalkanNotifikasiTerjadwal,
+  getExpoProjectId,
+} from "../services/notificationService";
+import UserBottomNav from "../components/UserBottomNav";
+import AdminBottomNav from "../components/AdminBottomNav";
+import BottomSheetModal from "../components/BottomSheetModal";
+import AppModal, { AppModalTone } from "../components/AppModal";
 
 /**
- * Halaman Profil Pengguna - Redesigned sesuai Tema UI DoorDash iOS / Prism:
- * - Top Navigation Bar dengan tombol kembali lingkaran (<) seperti detail barang
- * - Profil Card Surface yang modern dan konsisten
- * - 3 Kartu Ringkasan Aktivitas (Stats Row)
- * - Daftar Laporan Pengguna dengan status pill yang selaras
- * - iOS Grouped Inset Menu untuk keamanan sesi & informasi
- * - Tombol Sign Out destruktif berdesain pill bersih
+ * Halaman Profil Pengguna & Admin - Mengadopsi desain referensi 14_profil.png & 20_admin_profil.png.
+ * Informasi teknis (Push Token, Keystore, Uji Notifikasi Modul 6) dipisahkan ke
+ * BottomSheet "Pengaturan Lanjutan / Developer" agar profil utama tetap bersih & profesional.
  */
 export default function Profil() {
   const router = useRouter();
+  const { user, profile, isAdmin, refreshProfile, signOut } = useAuth();
+  const { savedIds } = useSavedItems();
   const {
-    user,
-    profile,
-    role,
-    isAdmin,
-    profileError,
-    refreshProfile,
-    signOut,
-    isConfigured,
-  } = useAuth();
+    expoPushToken,
+    permissionStatus,
+    tokenError,
+    savedToSupabase,
+    registeringToken,
+    lastScheduledId,
+    setLastScheduledId,
+    registerToken,
+  } = useNotifications();
 
-  const [laporanSaya, setLaporanSaya] = useState<Barang[]>([]);
-  const [loadingLaporan, setLoadingLaporan] = useState<boolean>(true);
+  const [laporanCount, setLaporanCount] = useState<number>(0);
+  const [klaimCount, setKlaimCount] = useState<number>(0);
+  const [selesaiCount, setSelesaiCount] = useState<number>(0);
+  const [loadingStats, setLoadingStats] = useState<boolean>(true);
+
+  const [showPersonalModal, setShowPersonalModal] = useState<boolean>(false);
+  const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
+  const [showPrivacyModal, setShowPrivacyModal] = useState<boolean>(false);
+  const [showDevModal, setShowDevModal] = useState<boolean>(false);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState<boolean>(false);
+  const [busyLocal, setBusyLocal] = useState<boolean>(false);
+  const [feedback, setFeedback] = useState<{
+    visible: boolean;
+    title: string;
+    message: string;
+    tone: AppModalTone;
+  }>({ visible: false, title: "", message: "", tone: "info" });
 
   const namaPengguna =
     profile?.nama ||
     (user?.user_metadata?.callsign as string) ||
     (user?.user_metadata?.nama as string) ||
-    "Mahasiswa UMM";
+    (isAdmin ? "Admin TemuBarang" : "Mahasiswa UMM");
 
+  const prodiPengguna =
+    (user?.user_metadata?.prodi as string) || "Informatika";
   const emailPengguna = user?.email || "tamu@webmail.umm.ac.id";
+  const teleponPengguna = (user?.user_metadata?.telepon as string) || "-";
+
+  const loadStats = useCallback(async () => {
+    if (!user?.id) {
+      setLoadingStats(false);
+      return;
+    }
+    setLoadingStats(true);
+    try {
+      const [laporan, klaim] = await Promise.all([
+        muatLaporanPengguna(user.id),
+        muatKlaimPengguna(user.id).catch(() => []),
+      ]);
+      setLaporanCount(laporan.length);
+      setKlaimCount(klaim.length);
+      setSelesaiCount(
+        laporan.filter(
+          (b) =>
+            b.status_verifikasi === "Selesai" ||
+            b.status_klaim === "Diserahkan"
+        ).length
+      );
+    } finally {
+      setLoadingStats(false);
+    }
+  }, [user?.id]);
 
   useEffect(() => {
-    const ambilLaporanSaya = async () => {
-      setLoadingLaporan(true);
-      try {
-        if (user) {
-          const milikSendiri = await muatLaporanPengguna(user.id);
-          setLaporanSaya(milikSendiri);
-        } else {
-          setLaporanSaya([]);
-        }
-      } catch {
-        // Abaikan error laporan latar
-      } finally {
-        setLoadingLaporan(false);
-      }
-    };
+    loadStats();
+  }, [loadStats]);
 
-    ambilLaporanSaya();
-  }, [user]);
-
-  // Sinkronkan ulang role dari backend saat halaman Profil dibuka
   useEffect(() => {
     if (user) {
       refreshProfile();
     }
   }, [user?.id, refreshProfile]);
 
-  const kembali = () => {
-    if (router.canGoBack()) {
-      router.back();
-    } else {
-      router.replace(isAdmin ? ("/admin" as any) : "/");
+  const handleConfirmSignOut = async () => {
+    setShowLogoutConfirm(false);
+    await signOut();
+    router.replace("/login" as any);
+  };
+
+  const handleAmbilToken = async () => {
+    const res = await registerToken();
+    setFeedback({
+      visible: true,
+      title: res.token ? "Push Token Aktif" : "Pendaftaran Token",
+      message:
+        res.token
+          ? res.savedToSupabase
+            ? "Expo Push Token berhasil diambil dan disinkronkan ke Supabase."
+            : "Expo Push Token berhasil diambil."
+          : res.error || "Gagal mengambil token perangkat.",
+      tone: res.token ? "success" : "danger",
+    });
+  };
+
+  const handleSalinToken = async () => {
+    if (!expoPushToken) return;
+    await Clipboard.setStringAsync(expoPushToken);
+    setFeedback({
+      visible: true,
+      title: "Token Disalin",
+      message: "Expo Push Token berhasil disalin ke clipboard.",
+      tone: "success",
+    });
+  };
+
+  const handleUjiInstan = async () => {
+    setBusyLocal(true);
+    try {
+      await kirimNotifikasiLokalInstan({
+        title: isAdmin ? "Uji Notifikasi Admin" : "Laporan Berhasil Dikirim",
+        body: isAdmin
+          ? "Ada laporan barang baru yang membutuhkan peninjauan."
+          : "Notifikasi lokal instan berhasil dijalankan.",
+        channelId: isAdmin ? "laporan-baru" : "status-laporan",
+        data: { type: isAdmin ? "new_report" : "report_update" },
+      });
+    } catch (err) {
+      setFeedback({
+        visible: true,
+        title: "Gagal",
+        message:
+          err instanceof Error ? err.message : "Periksa izin notifikasi.",
+        tone: "danger",
+      });
+    } finally {
+      setBusyLocal(false);
     }
   };
 
-  const handleSignOut = async () => {
-    if (Platform.OS === "web") {
-      const yakin =
-        typeof window !== "undefined"
-          ? window.confirm("Apakah Anda yakin ingin mengakhiri sesi dan keluar dari aplikasi?")
-          : true;
-      if (yakin) {
-        await signOut();
-        router.replace("/login" as any);
-      }
-      return;
+  const handleUjiTerjadwal = async () => {
+    setBusyLocal(true);
+    try {
+      const id = await jadwalkanNotifikasiLokalTertunda({
+        title: "Pengingat Cek Laporan",
+        body: "Yuk periksa perkembangan terbaru laporan barang Anda di Temu Barang.",
+        seconds: 5,
+        channelId: isAdmin ? "laporan-baru" : "status-laporan",
+        data: { type: isAdmin ? "new_report" : "report_update" },
+      });
+      setLastScheduledId(id);
+      setFeedback({
+        visible: true,
+        title: "Notifikasi Terjadwal (5 Detik)",
+        message: `Akan muncul dalam 5 detik.\nID: ${id ?? "-"}`,
+        tone: "info",
+      });
+    } catch (err) {
+      setFeedback({
+        visible: true,
+        title: "Gagal Menjadwalkan",
+        message:
+          err instanceof Error ? err.message : "Periksa izin notifikasi.",
+        tone: "danger",
+      });
+    } finally {
+      setBusyLocal(false);
     }
-
-    Alert.alert(
-      "Konfirmasi Keluar",
-      "Apakah Anda yakin ingin mengakhiri sesi autentikasi dan keluar dari aplikasi?",
-      [
-        { text: "Batal", style: "cancel" },
-        {
-          text: "Keluar & Kunci Sesi",
-          style: "destructive",
-          onPress: async () => {
-            await signOut();
-            router.replace("/login" as any);
-          },
-        },
-      ]
-    );
   };
 
-  const jumlahDitemukan = laporanSaya.filter((b) => b.status === "Ditemukan").length;
-  const jumlahDicari = laporanSaya.filter((b) => b.status === "Dicari").length;
+  const handleBatalTerjadwal = async () => {
+    if (!lastScheduledId) return;
+    await batalkanNotifikasiTerjadwal(lastScheduledId);
+    setLastScheduledId(null);
+    setFeedback({
+      visible: true,
+      title: "Dibatalkan",
+      message: "Notifikasi terjadwal berhasil dibatalkan.",
+      tone: "success",
+    });
+  };
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top"]}>
-      {/* 1. Header Bar Minimalis dengan Tombol Kembali Lingkaran (Seperti Detail Barang) */}
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          paddingHorizontal: 16,
-          paddingVertical: 12,
-          backgroundColor: colors.surface,
-          borderBottomWidth: 1,
-          borderBottomColor: colors.borderLight,
-        }}
-      >
-        <Pressable
-          onPress={kembali}
-          hitSlop={8}
-          style={{
-            width: 38,
-            height: 38,
-            borderRadius: 19,
-            backgroundColor: colors.surfaceSecondary,
-            alignItems: "center",
-            justifyContent: "center",
-            borderWidth: 1,
-            borderColor: colors.borderLight,
-          }}
-        >
-          <Ionicons name="arrow-back" size={20} color={colors.primary} />
-        </Pressable>
-
-        <Text
-          style={{
-            fontSize: 17,
-            fontWeight: "800",
-            color: colors.textPrimary,
-            letterSpacing: -0.3,
-          }}
-        >
-          Profil Pengguna
+    <SafeAreaView style={profStyles.safe} edges={["top"]}>
+      {/* Top Header */}
+      <View style={profStyles.header}>
+        <Text style={profStyles.title}>
+          {isAdmin ? "Profil Admin" : "Profil"}
         </Text>
-
-        {/* Tombol placeholder penyeimbang */}
-        <View style={{ width: 38 }} />
+        <Pressable
+          onPress={() => setShowDevModal(true)}
+          style={profStyles.gearBtn}
+          hitSlop={8}
+        >
+          <Ionicons name="settings-outline" size={20} color={colors.textPrimary} />
+        </Pressable>
       </View>
 
       <ScrollView
-        contentContainerStyle={{ padding: 16, paddingBottom: 50 }}
+        contentContainerStyle={profStyles.scroll}
         showsVerticalScrollIndicator={false}
       >
-        {/* 2. Profile Card Surface Bergaya DoorDash */}
-        <View
-          style={{
-            backgroundColor: colors.surface,
-            borderRadius: 22,
-            padding: 24,
-            alignItems: "center",
-            borderWidth: 1,
-            borderColor: colors.borderLight,
-            ...Platform.select({
-              ios: {
-                shadowColor: "#000",
-                shadowOffset: { width: 0, height: 3 },
-                shadowOpacity: 0.05,
-                shadowRadius: 8,
-              },
-              android: {
-                elevation: 2,
-              },
-              web: {
-                boxShadow: "0 3px 8px rgba(0,0,0,0.04)",
-              },
-            }),
-          }}
-        >
-          {/* Avatar Lingkaran Burgundy */}
-          <View
-            style={{
-              width: 80,
-              height: 80,
-              borderRadius: 40,
-              backgroundColor: colors.primary,
-              alignItems: "center",
-              justifyContent: "center",
-              borderWidth: 3,
-              borderColor: colors.secondaryTint,
-              marginBottom: 12,
-              position: "relative",
-              ...Platform.select({
-                ios: {
-                  shadowColor: colors.primary,
-                  shadowOffset: { width: 0, height: 4 },
-                  shadowOpacity: 0.25,
-                  shadowRadius: 6,
-                },
-                android: {
-                  elevation: 4,
-                },
-                web: {
-                  boxShadow: "0 4px 8px rgba(88,24,37,0.25)",
-                },
-              }),
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 28,
-                fontWeight: "900",
-                color: "#FFFFFF",
-                letterSpacing: 1,
-              }}
-            >
+        {/* 1. Dark Profile Card (Sesuai 14_profil.png & 20_admin_profil.png) */}
+        <View style={profStyles.heroCard}>
+          <View style={profStyles.avatar}>
+            <Text style={profStyles.avatarText}>
               {namaPengguna.slice(0, 2).toUpperCase()}
             </Text>
-
-            {/* Small status indicator pill */}
-            <View
-              style={{
-                position: "absolute",
-                bottom: 0,
-                right: 0,
-                width: 22,
-                height: 22,
-                borderRadius: 11,
-                backgroundColor: colors.success,
-                alignItems: "center",
-                justifyContent: "center",
-                borderWidth: 2,
-                borderColor: colors.surface,
-              }}
-            >
-              <Ionicons name="checkmark" size={13} color="#FFFFFF" />
-            </View>
           </View>
-
-          <Text
-            style={{
-              fontSize: 20,
-              fontWeight: "900",
-              color: colors.textPrimary,
-              letterSpacing: -0.4,
-            }}
-          >
-            {namaPengguna}
-          </Text>
-          <Text
-            style={{
-              fontSize: 13,
-              color: colors.textSecondary,
-              marginTop: 4,
-              fontWeight: "500",
-            }}
-          >
-            {emailPengguna}
+          <Text style={profStyles.heroName}>{namaPengguna}</Text>
+          <Text style={profStyles.heroSub}>
+            {isAdmin
+              ? "Administrator kampus"
+              : `Mahasiswa UMM • ${prodiPengguna}`}
           </Text>
 
-          {/* Badge Status Role & Supabase */}
-          <View
-            style={{
-              backgroundColor: isAdmin ? colors.primary : colors.secondaryTint,
-              borderRadius: 9999,
-              paddingHorizontal: 12,
-              paddingVertical: 5,
-              borderWidth: 1,
-              borderColor: isAdmin ? colors.primary : colors.secondaryTintBorder,
-              marginTop: 12,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-            }}
+          <Pressable
+            onPress={() => router.push("/edit-profil" as any)}
+            style={profStyles.editBtn}
           >
-            <Ionicons
-              name="shield-checkmark"
-              size={13}
-              color={isAdmin ? "#FFFFFF" : colors.primary}
-            />
-            <Text
-              style={{
-                fontSize: 11,
-                fontWeight: "800",
-                color: isAdmin ? "#FFFFFF" : colors.primary,
-              }}
-            >
-              {isConfigured
-                ? isAdmin
-                  ? "Role: ADMIN (Terverifikasi Backend)"
-                  : `Role: ${role.toUpperCase()} • Akun Supabase Terverifikasi`
-                : "Mode Demo Mahasiswa"}
+            <Ionicons name="pencil-outline" size={14} color="#FFFFFF" />
+            <Text style={profStyles.editBtnText}>
+              {isAdmin ? "Kelola profil" : "Edit profil"}
             </Text>
-          </View>
-
-          {profileError && (
-            <Text
-              style={{
-                fontSize: 11,
-                color: colors.danger,
-                marginTop: 6,
-                textAlign: "center",
-              }}
-            >
-              Info Role DB: {profileError}
-            </Text>
-          )}
+          </Pressable>
         </View>
 
-        {/* 3. Tiga Kartu Ringkasan Aktivitas (Stats Row) */}
-        <View
-          style={{
-            flexDirection: "row",
-            backgroundColor: colors.surface,
-            borderRadius: 20,
-            paddingVertical: 14,
-            paddingHorizontal: 10,
-            marginTop: 14,
-            borderWidth: 1,
-            borderColor: colors.borderLight,
-            justifyContent: "space-around",
-            ...Platform.select({
-              ios: {
-                shadowColor: "#000",
-                shadowOffset: { width: 0, height: 2 },
-                shadowOpacity: 0.04,
-                shadowRadius: 6,
-              },
-              android: {
-                elevation: 1,
-              },
-              web: {
-                boxShadow: "0 2px 6px rgba(0,0,0,0.03)",
-              },
-            }),
-          }}
-        >
-          <View style={{ alignItems: "center", flex: 1 }}>
-            <Text
-              style={{
-                fontSize: 20,
-                fontWeight: "900",
-                color: colors.primary,
-              }}
-            >
-              {loadingLaporan ? "..." : laporanSaya.length}
-            </Text>
-            <Text
-              style={{
-                fontSize: 11,
-                color: colors.textSecondary,
-                marginTop: 2,
-                fontWeight: "600",
-              }}
-            >
-              Laporan Saya
-            </Text>
-          </View>
-
-          <View
-            style={{
-              width: 1,
-              height: "70%",
-              backgroundColor: colors.borderLight,
-              alignSelf: "center",
-            }}
-          />
-
-          <View style={{ alignItems: "center", flex: 1 }}>
-            <Text
-              style={{
-                fontSize: 20,
-                fontWeight: "900",
-                color: colors.statusFoundText,
-              }}
-            >
-              {loadingLaporan ? "..." : jumlahDitemukan}
-            </Text>
-            <Text
-              style={{
-                fontSize: 11,
-                color: colors.textSecondary,
-                marginTop: 2,
-                fontWeight: "600",
-              }}
-            >
-              Ditemukan
-            </Text>
-          </View>
-
-          <View
-            style={{
-              width: 1,
-              height: "70%",
-              backgroundColor: colors.borderLight,
-              alignSelf: "center",
-            }}
-          />
-
-          <View style={{ alignItems: "center", flex: 1 }}>
-            <Text
-              style={{
-                fontSize: 20,
-                fontWeight: "900",
-                color: colors.statusLostText,
-              }}
-            >
-              {loadingLaporan ? "..." : jumlahDicari}
-            </Text>
-            <Text
-              style={{
-                fontSize: 11,
-                color: colors.textSecondary,
-                marginTop: 2,
-                fontWeight: "600",
-              }}
-            >
-              Dicari
-            </Text>
-          </View>
-        </View>
-
-        {/* 4. Daftar Laporan Pengguna (RLS Showcase) */}
-        <View style={{ marginTop: 20 }}>
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              marginBottom: 10,
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 15,
-                fontWeight: "800",
-                color: colors.textPrimary,
-                letterSpacing: -0.3,
-              }}
-            >
-              Laporan Anda di Database
-            </Text>
-            <Pressable
-              onPress={() => router.push("/barang/tambah")}
-              hitSlop={6}
-            >
-              <Text
-                style={{
-                  fontSize: 13,
-                  fontWeight: "800",
-                  color: colors.primary,
-                }}
-              >
-                + Tambah Baru
+        {/* 2. Stats Row (Khusus User: Laporan | Klaim | Selesai) */}
+        {!isAdmin ? (
+          <View style={profStyles.statsCard}>
+            <View style={profStyles.statItem}>
+              <Text style={profStyles.statVal}>
+                {loadingStats ? "-" : laporanCount}
               </Text>
-            </Pressable>
-          </View>
-
-          {loadingLaporan ? (
-            <ActivityIndicator
-              size="small"
-              color={colors.primary}
-              style={{ marginVertical: 14 }}
-            />
-          ) : laporanSaya.length === 0 ? (
-            <View
-              style={{
-                padding: 22,
-                backgroundColor: colors.surface,
-                borderRadius: 18,
-                borderWidth: 1,
-                borderColor: colors.borderLight,
-                alignItems: "center",
-              }}
-            >
-              <View
-                style={{
-                  width: 48,
-                  height: 48,
-                  borderRadius: 24,
-                  backgroundColor: colors.secondaryTint,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  marginBottom: 8,
-                }}
-              >
-                <Ionicons
-                  name="document-text-outline"
-                  size={24}
-                  color={colors.primary}
-                />
-              </View>
-              <Text
-                style={{
-                  fontSize: 13,
-                  fontWeight: "600",
-                  color: colors.textSecondary,
-                  textAlign: "center",
-                }}
-              >
-                Anda belum membuat laporan barang pada akun ini.
-              </Text>
+              <Text style={profStyles.statLbl}>Laporan</Text>
             </View>
-          ) : (
-            laporanSaya.map((item) => {
-              const isDitemukan = item.status === "Ditemukan";
-              return (
-                <Pressable
-                  key={item.id}
-                  onPress={() =>
-                    router.push({
-                      pathname: "/barang/[id]",
-                      params: { id: item.id },
-                    })
-                  }
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    backgroundColor: colors.surface,
-                    padding: 12,
-                    borderRadius: 18,
-                    marginBottom: 10,
-                    borderWidth: 1,
-                    borderColor: colors.borderLight,
-                    gap: 12,
-                    ...Platform.select({
-                      ios: {
-                        shadowColor: "#000",
-                        shadowOffset: { width: 0, height: 1 },
-                        shadowOpacity: 0.04,
-                        shadowRadius: 4,
-                      },
-                      android: {
-                        elevation: 1,
-                      },
-                      web: {
-                        boxShadow: "0 1px 4px rgba(0,0,0,0.03)",
-                      },
-                    }),
-                  }}
-                >
-                  <View
-                    style={{
-                      width: 52,
-                      height: 52,
-                      borderRadius: 14,
-                      backgroundColor: colors.surfaceSecondary,
-                      overflow: "hidden",
-                    }}
-                  >
-                    <CachedBarangImage
-                      uri={getGambarBarang(
-                        item.gambar,
-                        item.nama,
-                        item.kategori
-                      )}
-                      label={item.nama}
-                      style={{ width: "100%", height: "100%" }}
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text
-                      style={{
-                        fontSize: 14,
-                        fontWeight: "800",
-                        color: colors.textPrimary,
-                      }}
-                      numberOfLines={1}
-                    >
-                      {item.nama}
-                    </Text>
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 4,
-                        marginTop: 3,
-                      }}
-                    >
-                      <Ionicons
-                        name="location-sharp"
-                        size={11}
-                        color={colors.primary}
-                      />
-                      <Text
-                        style={{
-                          fontSize: 12,
-                          color: colors.textSecondary,
-                        }}
-                        numberOfLines={1}
-                      >
-                        {item.lokasi}
-                      </Text>
-                    </View>
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        fontWeight: "700",
-                        color: colors.primary,
-                        marginTop: 3,
-                      }}
-                    >
-                      Status Verifikasi: {item.status_verifikasi ?? "Menunggu"}
-                    </Text>
-                  </View>
+            <View style={profStyles.statDivider} />
+            <View style={profStyles.statItem}>
+              <Text style={profStyles.statVal}>
+                {loadingStats ? "-" : klaimCount}
+              </Text>
+              <Text style={profStyles.statLbl}>Klaim</Text>
+            </View>
+            <View style={profStyles.statDivider} />
+            <View style={profStyles.statItem}>
+              <Text style={profStyles.statVal}>
+                {loadingStats ? "-" : selesaiCount}
+              </Text>
+              <Text style={profStyles.statLbl}>Selesai</Text>
+            </View>
+          </View>
+        ) : null}
 
-                  {/* Pill Status Mini */}
-                  <View
-                    style={{
-                      paddingHorizontal: 8,
-                      paddingVertical: 3,
-                      borderRadius: 9999,
-                      backgroundColor: isDitemukan
-                        ? colors.statusFoundBg
-                        : colors.statusLostBg,
-                      borderWidth: 1,
-                      borderColor: isDitemukan
-                        ? colors.statusFoundBorder
-                        : colors.statusLostBorder,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 10,
-                        fontWeight: "800",
-                        color: isDitemukan
-                          ? colors.statusFoundText
-                          : colors.statusLostText,
-                      }}
-                    >
-                      {item.status}
-                    </Text>
-                  </View>
+        {/* 3. Menu Section 1 */}
+        <Text style={profStyles.groupTitle}>
+          {isAdmin ? "Pengaturan" : "Akun"}
+        </Text>
+        <View style={profStyles.menuCard}>
+          <Pressable
+            style={profStyles.menuRow}
+            onPress={() => setShowPersonalModal(true)}
+          >
+            <View style={profStyles.menuLeft}>
+              <Ionicons name="person-outline" size={19} color={colors.textPrimary} />
+              <Text style={profStyles.menuLabel}>Informasi pribadi</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
+          </Pressable>
 
-                  <Ionicons
-                    name="chevron-forward"
-                    size={16}
-                    color={colors.textMuted}
-                  />
-                </Pressable>
-              );
-            })
-          )}
-        </View>
-
-        {/* 5. iOS Grouped Inset Menu Sections */}
-        <View
-          style={{
-            backgroundColor: colors.surface,
-            borderRadius: 20,
-            marginTop: 18,
-            borderWidth: 1,
-            borderColor: colors.borderLight,
-            overflow: "hidden",
-            ...Platform.select({
-              ios: {
-                shadowColor: "#000",
-                shadowOffset: { width: 0, height: 2 },
-                shadowOpacity: 0.04,
-                shadowRadius: 6,
-              },
-              android: {
-                elevation: 1,
-              },
-              web: {
-                boxShadow: "0 2px 6px rgba(0,0,0,0.03)",
-              },
-            }),
-          }}
-        >
-          {isAdmin && (
-            <Pressable
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                paddingHorizontal: 16,
-                paddingVertical: 14,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.borderLight,
-                justifyContent: "space-between",
-              }}
-              onPress={() => router.replace("/admin" as any)}
-              android_ripple={{ color: "rgba(88, 24, 37, 0.05)" }}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                <View
-                  style={{
-                    width: 36,
-                    height: 36,
-                    borderRadius: 12,
-                    backgroundColor: colors.primary,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Ionicons name="shield-outline" size={18} color="#FFFFFF" />
+          {!isAdmin ? (
+            <>
+              <View style={profStyles.menuDivider} />
+              <Pressable
+                style={profStyles.menuRow}
+                onPress={() =>
+                  router.push({ pathname: "/jelajahi" as any, params: { saved: "1" } })
+                }
+              >
+                <View style={profStyles.menuLeft}>
+                  <Ionicons name="bookmark-outline" size={19} color={colors.textPrimary} />
+                  <Text style={profStyles.menuLabel}>
+                    Barang tersimpan ({savedIds.length})
+                  </Text>
                 </View>
-                <Text
-                  style={{
-                    fontSize: 14,
-                    fontWeight: "700",
-                    color: colors.textPrimary,
-                  }}
-                >
-                  Buka Dashboard Admin
-                </Text>
-              </View>
-              <Ionicons
-                name="chevron-forward"
-                size={16}
-                color={colors.textSecondary}
-              />
-            </Pressable>
+                <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
+              </Pressable>
+
+              <View style={profStyles.menuDivider} />
+              <Pressable
+                style={profStyles.menuRow}
+                onPress={() => router.push("/riwayat" as any)}
+              >
+                <View style={profStyles.menuLeft}>
+                  <Ionicons name="time-outline" size={19} color={colors.textPrimary} />
+                  <Text style={profStyles.menuLabel}>Riwayat aktivitas</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <View style={profStyles.menuDivider} />
+              <Pressable
+                style={profStyles.menuRow}
+                onPress={() => router.push("/admin/laporan" as any)}
+              >
+                <View style={profStyles.menuLeft}>
+                  <Ionicons name="flag-outline" size={19} color={colors.textPrimary} />
+                  <Text style={profStyles.menuLabel}>Moderasi laporan</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
+              </Pressable>
+            </>
           )}
 
+          <View style={profStyles.menuDivider} />
           <Pressable
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              paddingHorizontal: 16,
-              paddingVertical: 14,
-              borderBottomWidth: 1,
-              borderBottomColor: colors.borderLight,
-              justifyContent: "space-between",
-            }}
+            style={profStyles.menuRow}
             onPress={() => router.push("/notifikasi" as any)}
-            android_ripple={{ color: "rgba(88, 24, 37, 0.05)" }}
           >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <View
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 12,
-                  backgroundColor: colors.secondaryTint,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Ionicons
-                  name="notifications-outline"
-                  size={18}
-                  color={colors.primary}
-                />
-              </View>
-              <Text
-                style={{
-                  fontSize: 14,
-                  fontWeight: "700",
-                  color: colors.textPrimary,
-                }}
-              >
-                Pusat Notifikasi &amp; Push Token (Modul 6)
+            <View style={profStyles.menuLeft}>
+              <Ionicons
+                name="notifications-outline"
+                size={19}
+                color={colors.textPrimary}
+              />
+              <Text style={profStyles.menuLabel}>
+                {isAdmin ? "Notifikasi admin" : "Pengaturan notifikasi"}
               </Text>
             </View>
-            <Ionicons
-              name="chevron-forward"
-              size={16}
-              color={colors.textSecondary}
-            />
-          </Pressable>
-
-          <Pressable
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              paddingHorizontal: 16,
-              paddingVertical: 14,
-              borderBottomWidth: 1,
-              borderBottomColor: colors.borderLight,
-              justifyContent: "space-between",
-            }}
-            onPress={() => router.push("/barang/tambah")}
-            android_ripple={{ color: "rgba(88, 24, 37, 0.05)" }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <View
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 12,
-                  backgroundColor: colors.secondaryTint,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Ionicons
-                  name="add-circle-outline"
-                  size={18}
-                  color={colors.primary}
-                />
-              </View>
-              <Text
-                style={{
-                  fontSize: 14,
-                  fontWeight: "700",
-                  color: colors.textPrimary,
-                }}
-              >
-                Buat Laporan Barang Baru
-              </Text>
-            </View>
-            <Ionicons
-              name="chevron-forward"
-              size={16}
-              color={colors.textSecondary}
-            />
-          </Pressable>
-
-          <Pressable
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              paddingHorizontal: 16,
-              paddingVertical: 14,
-              borderBottomWidth: 1,
-              borderBottomColor: colors.borderLight,
-              justifyContent: "space-between",
-            }}
-            onPress={() => router.push("/lokasi" as any)}
-            android_ripple={{ color: "rgba(88, 24, 37, 0.05)" }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <View
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 12,
-                  backgroundColor: colors.secondaryTint,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Ionicons
-                  name="location-outline"
-                  size={18}
-                  color={colors.primary}
-                />
-              </View>
-              <Text
-                style={{
-                  fontSize: 14,
-                  fontWeight: "700",
-                  color: colors.textPrimary,
-                }}
-              >
-                Cek Lokasi / GPS Kampus
-              </Text>
-            </View>
-            <Ionicons
-              name="chevron-forward"
-              size={16}
-              color={colors.textSecondary}
-            />
-          </Pressable>
-
-          <Pressable
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              paddingHorizontal: 16,
-              paddingVertical: 14,
-              borderBottomWidth: 1,
-              borderBottomColor: colors.borderLight,
-              justifyContent: "space-between",
-            }}
-            onPress={() => {
-              Alert.alert(
-                "Keamanan Hardware Keystore",
-                "Sesi login Anda dilindungi oleh expo-secure-store menggunakan hardware encryption (iOS Keychain / Android KeyStore). Kunci token disimpan aman di hardware perangkat."
-              );
-            }}
-            android_ripple={{ color: "rgba(88, 24, 37, 0.05)" }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <View
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 12,
-                  backgroundColor: colors.secondaryTint,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Ionicons
-                  name="shield-checkmark-outline"
-                  size={18}
-                  color={colors.primary}
-                />
-              </View>
-              <Text
-                style={{
-                  fontSize: 14,
-                  fontWeight: "700",
-                  color: colors.textPrimary,
-                }}
-              >
-                Keamanan Sesi &amp; Hardware Keystore
-              </Text>
-            </View>
-            <Ionicons
-              name="chevron-forward"
-              size={16}
-              color={colors.textSecondary}
-            />
-          </Pressable>
-
-          <Pressable
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              paddingHorizontal: 16,
-              paddingVertical: 14,
-              borderBottomWidth: 0,
-              justifyContent: "space-between",
-            }}
-            onPress={() => {
-              Alert.alert(
-                "Tentang Temu Barang",
-                "Aplikasi Temu Barang Lost & Found v1.0.0\nModul 4 Pemrograman Mobile - Universitas Muhammadiyah Malang."
-              );
-            }}
-            android_ripple={{ color: "rgba(88, 24, 37, 0.05)" }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <View
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 12,
-                  backgroundColor: colors.secondaryTint,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Ionicons
-                  name="information-circle-outline"
-                  size={18}
-                  color={colors.primary}
-                />
-              </View>
-              <Text
-                style={{
-                  fontSize: 14,
-                  fontWeight: "700",
-                  color: colors.textPrimary,
-                }}
-              >
-                Tentang Aplikasi Temu Barang
-              </Text>
-            </View>
-            <Ionicons
-              name="chevron-forward"
-              size={16}
-              color={colors.textSecondary}
-            />
+            <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
           </Pressable>
         </View>
 
-        {/* 6. Destructive Action Button (Sign Out) */}
-        <Pressable
-          onPress={handleSignOut}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: "#FEF2F2",
-            borderWidth: 1,
-            borderColor: "#FECACA",
-            borderRadius: 9999,
-            paddingVertical: 14,
-            marginTop: 20,
-            gap: 6,
-          }}
-        >
-          <Ionicons name="log-out-outline" size={18} color="#DC2626" />
-          <Text style={{ color: "#DC2626", fontWeight: "800", fontSize: 14 }}>
-            Keluar dari Akun (Sign Out)
-          </Text>
-        </Pressable>
+        {/* 4. Menu Section 2 */}
+        <Text style={profStyles.groupTitle}>Bantuan</Text>
+        <View style={profStyles.menuCard}>
+          <Pressable
+            style={profStyles.menuRow}
+            onPress={() => setShowHelpModal(true)}
+          >
+            <View style={profStyles.menuLeft}>
+              <Ionicons
+                name="help-circle-outline"
+                size={19}
+                color={colors.textPrimary}
+              />
+              <Text style={profStyles.menuLabel}>Pusat bantuan</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
+          </Pressable>
+
+          <View style={profStyles.menuDivider} />
+          <Pressable
+            style={profStyles.menuRow}
+            onPress={() => setShowPrivacyModal(true)}
+          >
+            <View style={profStyles.menuLeft}>
+              <Ionicons
+                name="shield-checkmark-outline"
+                size={19}
+                color={colors.textPrimary}
+              />
+              <Text style={profStyles.menuLabel}>Kebijakan privasi</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
+          </Pressable>
+
+          <View style={profStyles.menuDivider} />
+          <Pressable
+            style={profStyles.menuRow}
+            onPress={() => setShowLogoutConfirm(true)}
+          >
+            <View style={profStyles.menuLeft}>
+              <Ionicons name="log-out-outline" size={19} color={colors.danger} />
+              <Text style={[profStyles.menuLabel, { color: colors.danger }]}>
+                Keluar
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
+          </Pressable>
+        </View>
       </ScrollView>
+
+      {isAdmin ? <AdminBottomNav active="profil" /> : <UserBottomNav active="profil" />}
+
+      {/* Modal Informasi Pribadi */}
+      <BottomSheetModal
+        visible={showPersonalModal}
+        onClose={() => setShowPersonalModal(false)}
+        title="Informasi pribadi"
+        footer={
+          <Pressable
+            style={profStyles.sheetCta}
+            onPress={() => {
+              setShowPersonalModal(false);
+              router.push("/edit-profil" as any);
+            }}
+          >
+            <Text style={profStyles.sheetCtaText}>Edit profil</Text>
+          </Pressable>
+        }
+      >
+        <View style={{ gap: 12 }}>
+          <View style={profStyles.infoRow}>
+            <Text style={profStyles.infoLabel}>Nama lengkap</Text>
+            <Text style={profStyles.infoVal}>{namaPengguna}</Text>
+          </View>
+          <View style={profStyles.infoRow}>
+            <Text style={profStyles.infoLabel}>Email</Text>
+            <Text style={profStyles.infoVal}>{emailPengguna}</Text>
+          </View>
+          <View style={profStyles.infoRow}>
+            <Text style={profStyles.infoLabel}>Program studi</Text>
+            <Text style={profStyles.infoVal}>{prodiPengguna}</Text>
+          </View>
+          <View style={profStyles.infoRow}>
+            <Text style={profStyles.infoLabel}>Nomor telepon</Text>
+            <Text style={profStyles.infoVal}>{teleponPengguna}</Text>
+          </View>
+          <View style={profStyles.infoRow}>
+            <Text style={profStyles.infoLabel}>Peran akun</Text>
+            <Text style={profStyles.infoVal}>
+              {isAdmin ? "Administrator" : "Pengguna Kampus"}
+            </Text>
+          </View>
+        </View>
+      </BottomSheetModal>
+
+      {/* Modal Pusat Bantuan */}
+      <AppModal
+        visible={showHelpModal}
+        onClose={() => setShowHelpModal(false)}
+        title="Pusat Bantuan Temu Barang"
+        message="Untuk pengambilan barang temuan atau laporan kendala klaim, silakan kunjungi Pos Satpam Kampus 3 UMM dengan membawa Kartu Tanda Mahasiswa (KTM) asli."
+        tone="info"
+      />
+
+      {/* Modal Kebijakan Privasi */}
+      <AppModal
+        visible={showPrivacyModal}
+        onClose={() => setShowPrivacyModal(false)}
+        title="Kebijakan Privasi & Keamanan"
+        message="Sesi akun Anda dilindungi enkripsi hardware (Keychain/Keystore). Foto dokumen privat seperti KTP/KTM disamarkan otomatis untuk tampilan publik dan foto asli hanya dapat diakses pemilik laporan atau Admin melalui Signed URL sementara."
+        tone="primary"
+      />
+
+      {/* Modal Konfirmasi Keluar */}
+      <AppModal
+        visible={showLogoutConfirm}
+        onClose={() => setShowLogoutConfirm(false)}
+        title="Keluar dari Akun?"
+        message="Sesi login Anda akan diakhiri. Anda dapat masuk kembali kapan saja menggunakan email dan kata sandi."
+        tone="danger"
+        cancelLabel="Batal"
+        confirmLabel="Keluar"
+        onConfirm={handleConfirmSignOut}
+      />
+
+      {/* Bottom Sheet Pengaturan Lanjutan / Developer (Modul 6 Demo Tools) */}
+      <BottomSheetModal
+        visible={showDevModal}
+        onClose={() => setShowDevModal(false)}
+        title="Pengaturan Lanjutan (Developer)"
+        subtitle="Alat uji Push Token & Notifikasi Lokal (Praktikum Modul 6)"
+      >
+        <View style={{ gap: 10 }}>
+          <View style={profStyles.devBox}>
+            <Text style={profStyles.devLabel}>
+              Perangkat Fisik: {Device.isDevice ? "Ya" : "Emulator / Web"} • Izin:{" "}
+              {permissionStatus}
+            </Text>
+            <Text style={profStyles.devLabel}>
+              Project ID: {getExpoProjectId() ?? "Default Expo Go"}
+            </Text>
+            <Text style={profStyles.devLabel}>
+              Supabase Token:{" "}
+              {savedToSupabase ? "Tersinkron ke push_tokens" : "Belum tersinkron"}
+            </Text>
+            {tokenError ? (
+              <Text style={[profStyles.devLabel, { color: colors.danger }]}>
+                {tokenError}
+              </Text>
+            ) : null}
+            <Text selectable style={profStyles.devToken}>
+              {expoPushToken ?? "Token belum diambil."}
+            </Text>
+          </View>
+
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Pressable
+              onPress={handleAmbilToken}
+              disabled={registeringToken}
+              style={[profStyles.devBtn, { flex: 1, backgroundColor: colors.primary }]}
+            >
+              {registeringToken ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={profStyles.devBtnText}>Ambil Token</Text>
+              )}
+            </Pressable>
+            <Pressable
+              onPress={handleSalinToken}
+              disabled={!expoPushToken}
+              style={[
+                profStyles.devBtn,
+                {
+                  paddingHorizontal: 16,
+                  backgroundColor: expoPushToken
+                    ? colors.secondaryTint
+                    : colors.surfaceSecondary,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  profStyles.devBtnText,
+                  { color: expoPushToken ? colors.primary : colors.textMuted },
+                ]}
+              >
+                Salin
+              </Text>
+            </Pressable>
+          </View>
+
+          <Pressable
+            onPress={handleUjiInstan}
+            disabled={busyLocal}
+            style={[profStyles.devBtn, { backgroundColor: colors.darkHero }]}
+          >
+            <Text style={profStyles.devBtnText}>Uji Notifikasi Lokal Instan</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={handleUjiTerjadwal}
+            disabled={busyLocal}
+            style={[profStyles.devBtn, { backgroundColor: colors.secondaryTint }]}
+          >
+            <Text style={[profStyles.devBtnText, { color: colors.primary }]}>
+              Jadwalkan Pengingat (5 Detik)
+            </Text>
+          </Pressable>
+
+          {lastScheduledId ? (
+            <Pressable
+              onPress={handleBatalTerjadwal}
+              style={[profStyles.devBtn, { backgroundColor: "#FEF2F2" }]}
+            >
+              <Text style={[profStyles.devBtnText, { color: colors.danger }]}>
+                Batalkan Notifikasi Terjadwal
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </BottomSheetModal>
+
+      <AppModal
+        visible={feedback.visible}
+        onClose={() => setFeedback((p) => ({ ...p, visible: false }))}
+        title={feedback.title}
+        message={feedback.message}
+        tone={feedback.tone}
+      />
     </SafeAreaView>
   );
 }
+
+const profStyles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: colors.background },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 12,
+  },
+  title: { fontSize: 22, fontWeight: "900", color: colors.textPrimary },
+  gearBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  scroll: { paddingHorizontal: 16, paddingBottom: 28 },
+  heroCard: {
+    backgroundColor: colors.darkHero,
+    borderRadius: 22,
+    paddingVertical: 22,
+    paddingHorizontal: 18,
+    alignItems: "center",
+    marginBottom: 12,
+  },
+  avatar: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: colors.secondaryTint,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 10,
+  },
+  avatarText: { fontSize: 22, fontWeight: "900", color: colors.primary },
+  heroName: { fontSize: 19, fontWeight: "900", color: "#FFFFFF" },
+  heroSub: {
+    fontSize: 12.5,
+    color: "rgba(255,255,255,0.72)",
+    marginTop: 3,
+    marginBottom: 14,
+  },
+  editBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "rgba(255,255,255,0.12)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.22)",
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 9999,
+  },
+  editBtnText: { fontSize: 12.5, fontWeight: "700", color: "#FFFFFF" },
+  statsCard: {
+    flexDirection: "row",
+    backgroundColor: colors.surface,
+    borderRadius: 18,
+    paddingVertical: 14,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    marginBottom: 16,
+  },
+  statItem: { flex: 1, alignItems: "center" },
+  statVal: { fontSize: 19, fontWeight: "900", color: colors.textPrimary },
+  statLbl: { fontSize: 11.5, color: colors.textSecondary, marginTop: 2 },
+  statDivider: {
+    width: 1,
+    height: "65%",
+    backgroundColor: colors.borderLight,
+    alignSelf: "center",
+  },
+  groupTitle: {
+    fontSize: 13.5,
+    fontWeight: "900",
+    color: colors.textPrimary,
+    marginBottom: 8,
+    marginTop: 4,
+  },
+  menuCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    marginBottom: 16,
+    overflow: "hidden",
+  },
+  menuRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingVertical: 15,
+  },
+  menuLeft: { flexDirection: "row", alignItems: "center", gap: 12 },
+  menuLabel: { fontSize: 14, fontWeight: "600", color: colors.textPrimary },
+  menuDivider: { height: 1, backgroundColor: colors.borderLight, marginLeft: 47 },
+  sheetCta: {
+    backgroundColor: colors.primary,
+    height: 48,
+    borderRadius: 9999,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sheetCtaText: { color: "#FFFFFF", fontSize: 14, fontWeight: "800" },
+  infoRow: {
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  infoLabel: { fontSize: 11.5, color: colors.textSecondary },
+  infoVal: { fontSize: 14, fontWeight: "700", color: colors.textPrimary, marginTop: 2 },
+  devBox: {
+    backgroundColor: colors.surfaceSecondary,
+    borderRadius: 14,
+    padding: 12,
+    gap: 4,
+  },
+  devLabel: { fontSize: 11.5, color: colors.textSecondary },
+  devToken: {
+    fontSize: 11.5,
+    fontWeight: "700",
+    color: colors.primary,
+    marginTop: 4,
+  },
+  devBtn: {
+    height: 44,
+    borderRadius: 9999,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  devBtnText: { color: "#FFFFFF", fontSize: 13, fontWeight: "800" },
+});

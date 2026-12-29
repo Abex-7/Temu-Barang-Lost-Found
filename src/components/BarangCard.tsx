@@ -1,7 +1,7 @@
 import React, { memo, useCallback } from "react";
-import { View, Text, Pressable } from "react-native";
+import { View, Text, Pressable, StyleSheet, Platform } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { styles, colors } from "../styles/styles";
+import { colors } from "../styles/styles";
 import { Barang } from "../types/barang";
 import { getGambarBarangAman } from "../services/barangService";
 import CachedBarangImage from "./CachedBarangImage";
@@ -14,10 +14,23 @@ interface BarangCardProps {
   fullWidth?: boolean;
 }
 
+function formatTanggalRingkas(iso?: string): string {
+  if (!iso) return "Hari ini";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "Hari ini";
+  const diffHours = (Date.now() - date.getTime()) / 3600000;
+  if (diffHours < 24 && diffHours >= 0) return "Hari ini";
+  if (diffHours < 48 && diffHours >= 24) return "Kemarin";
+  return date.toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "short",
+  });
+}
+
 /**
- * BarangCard - Mengadopsi tata letak DoorDash Store/Item Card:
- * - Menggunakan expo-image (CachedBarangImage) dengan cachePolicy="memory-disk"
- * - Dibungkus React.memo untuk mencegah re-render item yang tidak berubah saat scroll
+ * BarangCard - Mengadopsi desain referensi modern:
+ * - Gambar rounded dengan pill status di kiri atas & tombol bookmark di kanan atas
+ * - Tetap menjaga badge Dokumen Privat & CachedBarangImage (expo-image memory-disk)
  */
 function BarangCard({
   barang,
@@ -38,34 +51,54 @@ function BarangCard({
 
   return (
     <Pressable
-      style={[styles.card, fullWidth && styles.cardVertical]}
+      style={[cardStyles.card, fullWidth && cardStyles.cardFull]}
       onPress={handlePress}
       android_ripple={{ color: "rgba(88, 24, 37, 0.08)" }}
     >
-      <View style={[styles.gambarWrap, fullWidth && styles.gambarWrapVertical]}>
+      <View style={[cardStyles.imageWrap, fullWidth && cardStyles.imageWrapFull]}>
         <CachedBarangImage
           uri={getGambarBarangAman(barang)}
           label={barang.nama}
-          style={styles.gambar}
+          style={cardStyles.image}
         />
 
+        {/* Status Pill (Merah untuk DICARI, Hijau untuk DITEMUKAN) */}
+        <View
+          style={[
+            cardStyles.statusPill,
+            isDitemukan ? cardStyles.pillFound : cardStyles.pillLost,
+          ]}
+        >
+          <Text
+            style={[
+              cardStyles.statusText,
+              isDitemukan ? cardStyles.textFound : cardStyles.textLost,
+            ]}
+          >
+            {barang.status.toUpperCase()}
+          </Text>
+        </View>
+
+        {/* Bookmark / Simpan Button */}
+        <Pressable
+          style={cardStyles.bookmarkBtn}
+          onPress={handleToggleSimpan}
+          hitSlop={8}
+        >
+          <Ionicons
+            name={disimpan ? "bookmark" : "bookmark-outline"}
+            size={15}
+            color={disimpan ? colors.primary : colors.textSecondary}
+          />
+        </Pressable>
+
+        {/* Privacy Badge jika dokumen privat */}
         {barang.is_private && (
           <View
-            style={{
-              position: "absolute",
-              bottom: 10,
-              left: 10,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              backgroundColor:
-                barang.privacy_status === "failed"
-                  ? "rgba(220, 38, 38, 0.9)"
-                  : "rgba(15, 23, 42, 0.82)",
-              paddingHorizontal: 8,
-              paddingVertical: 4,
-              borderRadius: 9999,
-            }}
+            style={[
+              cardStyles.privacyBadge,
+              barang.privacy_status === "failed" && cardStyles.privacyBadgeFailed,
+            ]}
           >
             <Ionicons
               name={
@@ -73,87 +106,168 @@ function BarangCard({
                   ? "alert-circle"
                   : "shield-checkmark"
               }
-              size={11}
+              size={10}
               color="#FFFFFF"
             />
-            <Text
-              style={{
-                color: "#FFFFFF",
-                fontSize: 10,
-                fontWeight: "700",
-              }}
-            >
-              {barang.privacy_status === "failed"
-                ? "Privat (Gagal Proses)"
-                : "Dokumen Privat"}
+            <Text style={cardStyles.privacyText}>
+              {barang.privacy_status === "failed" ? "Privat" : "Privat"}
             </Text>
           </View>
         )}
-
-        {/* Floating Status Pill Overlay */}
-        <View
-          style={[
-            styles.pill,
-            isDitemukan ? styles.pillFound : styles.pillLost,
-          ]}
-        >
-          <Ionicons
-            name={isDitemukan ? "checkmark-circle" : "megaphone"}
-            size={12}
-            color={
-              isDitemukan ? colors.statusFoundText : colors.statusLostText
-            }
-          />
-          <Text
-            style={[
-              styles.pillText,
-              isDitemukan ? styles.pillTextFound : styles.pillTextLost,
-            ]}
-          >
-            {barang.status.toUpperCase()}
-          </Text>
-        </View>
-
-        {/* Floating Heart / Bookmark Button */}
-        <Pressable
-          style={styles.hati}
-          onPress={handleToggleSimpan}
-          hitSlop={8}
-        >
-          <Ionicons
-            name={disimpan ? "heart" : "heart-outline"}
-            size={18}
-            color={disimpan ? colors.primary : colors.textSecondary}
-          />
-        </Pressable>
       </View>
 
-      {/* Card Info Content */}
-      <View style={styles.cardContent}>
-        <Text style={styles.nama} numberOfLines={1}>
+      <View style={cardStyles.body}>
+        <Text style={cardStyles.title} numberOfLines={1}>
           {barang.nama}
         </Text>
 
-        <View style={styles.cardMetaRow}>
+        <View style={cardStyles.metaRow}>
           <Ionicons
-            name="location-sharp"
+            name="location-outline"
             size={12}
-            color={colors.primary}
+            color={colors.textSecondary}
           />
-          <Text style={styles.detail} numberOfLines={1}>
+          <Text style={cardStyles.metaText} numberOfLines={1}>
             {barang.lokasi}
           </Text>
-          <Text style={styles.metaDot}>•</Text>
-          <Text
-            style={[styles.detail, { flex: 0, fontWeight: "600" }]}
-            numberOfLines={1}
-          >
-            {barang.kategori}
+        </View>
+
+        <View style={cardStyles.metaRow}>
+          <Ionicons
+            name="time-outline"
+            size={12}
+            color={colors.textMuted}
+          />
+          <Text style={cardStyles.timeText} numberOfLines={1}>
+            {formatTanggalRingkas(barang.created_at)}
           </Text>
         </View>
       </View>
     </Pressable>
   );
 }
+
+const cardStyles = StyleSheet.create({
+  card: {
+    width: 190,
+    backgroundColor: colors.surface,
+    borderRadius: 18,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...Platform.select({
+      ios: {
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.05,
+        shadowRadius: 8,
+      },
+      android: { elevation: 2 },
+      web: { boxShadow: "0 2px 8px rgba(0,0,0,0.04)" },
+    }),
+  },
+  cardFull: {
+    width: "100%",
+  },
+  imageWrap: {
+    width: "100%",
+    height: 118,
+    backgroundColor: colors.surfaceSecondary,
+    position: "relative",
+  },
+  imageWrapFull: {
+    height: 128,
+  },
+  image: {
+    width: "100%",
+    height: "100%",
+  },
+  statusPill: {
+    position: "absolute",
+    top: 8,
+    left: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 9999,
+    borderWidth: 1,
+  },
+  pillFound: {
+    backgroundColor: colors.statusFoundBg,
+    borderColor: colors.statusFoundBorder,
+  },
+  pillLost: {
+    backgroundColor: colors.statusLostBg,
+    borderColor: colors.statusLostBorder,
+  },
+  statusText: {
+    fontSize: 9.5,
+    fontWeight: "900",
+    letterSpacing: 0.3,
+  },
+  textFound: {
+    color: colors.statusFoundText,
+  },
+  textLost: {
+    color: colors.statusLostText,
+  },
+  bookmarkBtn: {
+    position: "absolute",
+    top: 8,
+    right: 8,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: "rgba(255,255,255,0.92)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  privacyBadge: {
+    position: "absolute",
+    bottom: 8,
+    left: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    backgroundColor: "rgba(15, 23, 42, 0.84)",
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 9999,
+  },
+  privacyBadgeFailed: {
+    backgroundColor: "rgba(220, 38, 38, 0.9)",
+  },
+  privacyText: {
+    color: "#FFFFFF",
+    fontSize: 9.5,
+    fontWeight: "700",
+  },
+  body: {
+    padding: 11,
+    gap: 4,
+  },
+  title: {
+    fontSize: 13.5,
+    fontWeight: "800",
+    color: colors.textPrimary,
+    marginBottom: 1,
+  },
+  metaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  metaText: {
+    flex: 1,
+    fontSize: 11.5,
+    fontWeight: "500",
+    color: colors.textSecondary,
+  },
+  timeText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: "500",
+    color: colors.textMuted,
+  },
+});
 
 export default memo(BarangCard);

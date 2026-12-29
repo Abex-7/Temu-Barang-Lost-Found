@@ -1,9 +1,10 @@
-import React, { useEffect } from "react";
-import { View, ActivityIndicator } from "react-native";
 import { Stack, useRouter, useSegments } from "expo-router";
+import { useEffect } from "react";
+import { ActivityIndicator, View } from "react-native";
+import PrivacyImageProcessor from "../components/PrivacyImageProcessor";
 import { AuthProvider, useAuth } from "../context/AuthContext";
 import { NotificationProvider } from "../context/NotificationContext";
-import PrivacyImageProcessor from "../components/PrivacyImageProcessor";
+import { SavedItemsProvider } from "../context/SavedItemsContext";
 import { colors } from "../styles/styles";
 
 function RouteGuardLayout() {
@@ -14,24 +15,21 @@ function RouteGuardLayout() {
   useEffect(() => {
     if (loading) return;
 
-    // Navigation Guards & Segmen Rute + Proteksi Role Admin/User
+    // [UAP - Modul 3 & 4] Route Guard & Proteksi Role Admin/User
     const segs = segments as string[];
     const inAuthGroup = segs.includes("(auth)") || segs.includes("login");
     const inAdminGroup = segs[0] === "admin";
 
     if (isConfigured) {
       if (!user && !inAuthGroup) {
-        // Tamu yang belum login diarahkan ke /login
         router.replace("/login" as any);
       } else if (user && inAuthGroup) {
-        // Setelah login, arahkan sesuai role terverifikasi dari backend
         if (isAdmin) {
           router.replace("/admin" as any);
         } else {
           router.replace("/");
         }
       } else if (user && !isAdmin && inAdminGroup) {
-        // Proteksi ketat: User biasa TIDAK BOLEH mengakses halaman Admin
         router.replace("/");
       }
     }
@@ -53,61 +51,20 @@ function RouteGuardLayout() {
   }
 
   return (
-    <Stack>
-      <Stack.Screen
-        name="index"
-        options={{
-          title: "Temu Barang",
-          headerShown: false,
-        }}
-      />
-      <Stack.Screen
-        name="admin/index"
-        options={{
-          title: "Dashboard Admin",
-          headerShown: false,
-        }}
-      />
-      <Stack.Screen
-        name="(auth)/login"
-        options={{
-          headerShown: false,
-        }}
-      />
-      <Stack.Screen
-        name="barang/tambah"
-        options={{
-          headerShown: false,
-        }}
-      />
-      <Stack.Screen
-        name="profil"
-        options={{
-          title: "Profil Pengguna",
-          headerShown: false,
-        }}
-      />
-      <Stack.Screen
-        name="barang/[id]"
-        options={{
-          title: "Detail Barang",
-          headerShown: false,
-        }}
-      />
-      <Stack.Screen
-        name="lokasi"
-        options={{
-          title: "Lokasi GPS",
-          headerShown: false,
-        }}
-      />
-      <Stack.Screen
-        name="notifikasi"
-        options={{
-          title: "Pusat Notifikasi",
-          headerShown: false,
-        }}
-      />
+    <Stack screenOptions={{ headerShown: false }}>
+      <Stack.Screen name="index" options={{ title: "Temu Barang" }} />
+      <Stack.Screen name="jelajahi" options={{ title: "Jelajahi Barang" }} />
+      <Stack.Screen name="riwayat" options={{ title: "Riwayat Aktivitas" }} />
+      <Stack.Screen name="profil" options={{ title: "Profil Pengguna" }} />
+      <Stack.Screen name="edit-profil" options={{ title: "Edit Profil" }} />
+      <Stack.Screen name="notifikasi" options={{ title: "Notifikasi" }} />
+      <Stack.Screen name="lokasi" options={{ title: "Lokasi GPS" }} />
+      <Stack.Screen name="(auth)/login" />
+      <Stack.Screen name="barang/tambah" />
+      <Stack.Screen name="barang/[id]" options={{ title: "Detail Barang" }} />
+      <Stack.Screen name="admin/index" options={{ title: "Dashboard Admin" }} />
+      <Stack.Screen name="admin/laporan" options={{ title: "Monitoring Laporan" }} />
+      <Stack.Screen name="admin/pengguna" options={{ title: "Daftar Pengguna" }} />
     </Stack>
   );
 }
@@ -115,10 +72,12 @@ function RouteGuardLayout() {
 export default function RootLayout() {
   return (
     <AuthProvider>
-      <NotificationProvider>
-        <RouteGuardLayout />
-        <PrivacyImageProcessor />
-      </NotificationProvider>
+      <SavedItemsProvider>
+        <NotificationProvider>
+          <RouteGuardLayout />
+          <PrivacyImageProcessor />
+        </NotificationProvider>
+      </SavedItemsProvider>
     </AuthProvider>
   );
 }

@@ -1,6 +1,6 @@
-import { Image as RNImage, Platform } from "react-native";
 import { File } from "expo-file-system";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
+import { Platform, Image as RNImage } from "react-native";
 
 // ============================================================================
 // KONFIGURASI OPTIMASI GAMBAR (Ubah konstanta ini untuk pengujian A/B)
@@ -81,13 +81,13 @@ export async function getLocalFileSize(uri: string): Promise<ImageSizeInfo> {
  * Membaca resolusi asli gambar (width x height) tanpa melakukan decode penuh berulang.
  */
 export function getImageDimensions(
-  uri: string
+  uri: string,
 ): Promise<ImageDimensions | null> {
   return new Promise((resolve) => {
     RNImage.getSize(
       uri,
       (width, height) => resolve({ width, height }),
-      () => resolve(null)
+      () => resolve(null),
     );
   });
 }
@@ -96,8 +96,9 @@ export function getImageDimensions(
  * Melakukan resize proporsional (hanya jika lebar > MAX_WIDTH) dan kompresi JPEG
  * sebelum gambar diunggah ke Supabase Storage bucket `barang-images`.
  */
+// [Modul 5] Resize Proporsional (<= 1080px) & Kompresi JPEG (0.75)
 export async function optimizeImageForUpload(
-  uri: string
+  uri: string,
 ): Promise<OptimizedImageResult> {
   const startMs = Date.now();
   const [originalSize, originalDimensions] = await Promise.all([
@@ -148,7 +149,7 @@ export async function optimizeImageForUpload(
           (
             ((originalSize.bytes - compressedSize.bytes) / originalSize.bytes) *
             100
-          ).toFixed(1)
+          ).toFixed(1),
         )
       : 0;
 

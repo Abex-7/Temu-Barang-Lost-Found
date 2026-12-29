@@ -2,29 +2,37 @@ import React, { useState, useEffect, useCallback } from "react";
 import {
   View,
   Text,
-  FlatList,
+  ScrollView,
   Pressable,
   RefreshControl,
   ActivityIndicator,
-  Alert,
   Modal,
+  StyleSheet,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import Logo from "../../components/Logo";
 import CachedBarangImage from "../../components/CachedBarangImage";
 import Loading from "../../components/Loading";
 import ErrorMessage from "../../components/ErrorMessage";
+import AdminBottomNav from "../../components/AdminBottomNav";
+import AppModal, { AppModalTone } from "../../components/AppModal";
 import { useAuth } from "../../context/AuthContext";
 import { useNotifications } from "../../context/NotificationContext";
+import { supabase, isSupabaseConfigured } from "../../lib/supabase";
+import {
+  muatBarangAdmin,
+  muatRingkasanVerifikasiAdmin,
+  getGambarBarangAman,
+  RingkasanVerifikasiAdmin,
+} from "../../services/barangService";
 import {
   ambilSignedUrlFotoWajah,
   muatDaftarSengketaAdmin,
   tandaiSengketaSelesaiAdmin,
 } from "../../services/klaimService";
-import { SengketaKlaim, StatusVerifikasi } from "../../types/barang";
-import { styles, colors } from "../../styles/styles";
+import { Barang, SengketaKlaim, StatusVerifikasi } from "../../types/barang";
+import { colors } from "../../styles/styles";
 
 /** Dipertahankan untuk kompatibilitas import di komponen lain. */
 export function getVerifikasiBadgeStyle(status?: StatusVerifikasi) {
@@ -73,7 +81,18 @@ export default function AdminDashboardScreen() {
   const { isAdmin, loading: authLoading } = useAuth();
   const { unreadCount } = useNotifications();
 
+  const [ringkasan, setRingkasan] = useState<RingkasanVerifikasiAdmin>({
+    total: 0,
+    menunggu: 0,
+    diproses: 0,
+    disetujui: 0,
+    ditolak: 0,
+    selesai: 0,
+  });
+  const [userCount, setUserCount] = useState<number>(0);
+  const [pendingReports, setPendingReports] = useState<Barang[]>([]);
   const [sengketaList, setSengketaList] = useState<SengketaKlaim[]>([]);
+
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +100,12 @@ export default function AdminDashboardScreen() {
 
   const [signedFotoUrl, setSignedFotoUrl] = useState<string | null>(null);
   const [showFotoModal, setShowFotoModal] = useState<boolean>(false);
+  const [feedback, setFeedback] = useState<{
+    visible: boolean;
+    title: string;
+    message: string;
+    tone: AppModalTone;
+  }>({ visible: false, title: "", message: "", tone: "info" });
 
   useEffect(() => {
     if (!authLoading && !isAdmin) {
@@ -88,50 +113,72 @@ export default function AdminDashboardScreen() {
     }
   }, [authLoading, isAdmin, router]);
 
-  const muatData = useCallback(async (isRefresh: boolean = false) => {
-    if (isRefresh) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
-    setError(null);
-    try {
-      const data = await muatDaftarSengketaAdmin();
-      setSengketaList(data);
-    } catch (e) {
-      setError(
-        e instanceof Error ? e.message : "Gagal memuat daftar sengketa."
-      );
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+  const muatDashboard = useCallback(
+    async (isRefresh = false) => {
+      if (!isAdmin) return;
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      setError(null);
+
+      try {
+        const [summary, pendingRes, sengketaRes, profileCountRes] =
+          await Promise.all([
+            muatRingkasanVerifikasiAdmin(),
+            muatBarangAdmin({
+              statusVerifikasi: "Menunggu",
+              page: 0,
+              pageSize: 5,
+            }),
+            muatDaftarSengketaAdmin().catch(() => [] as SengketaKlaim[]),
+            isSupabaseConfigured
+              ? supabase
+                  .from("profiles")
+                  .select("*", { count: "exact", head: true })
+              : Promise.resolve({ count: 0 }),
+          ]);
+
+        setRingkasan(summary);
+        setPendingReports(pendingRes.data);
+        setSengketaList(sengketaRes);
+        setUserCount(profileCountRes.count ?? 0);
+      } catch (e) {
+        if (!isRefresh) {
+          setError(
+            e instanceof Error ? e.message : "Gagal memuat Dashboard Admin."
+          );
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [isAdmin]
+  );
 
   useEffect(() => {
-    if (isAdmin) {
-      muatData(false);
-    }
-  }, [isAdmin, muatData]);
+    muatDashboard(false);
+  }, [muatDashboard]);
 
-  const handleLihatBuktiWajah = async (fotoPath?: string | null) => {
-    if (!fotoPath) {
-      Alert.alert("Tidak Ada Foto", "Foto bukti serah-terima tidak tersedia.");
-      return;
-    }
+  const handleLihatFotoWajah = async (path?: string | null) => {
+    if (!path) return;
     try {
-      const url = await ambilSignedUrlFotoWajah(fotoPath, 60);
+      const url = await ambilSignedUrlFotoWajah(path, 60);
       setSignedFotoUrl(url);
       setShowFotoModal(true);
     } catch (err) {
-      Alert.alert(
-        "Gagal Membuka Foto",
-        err instanceof Error ? err.message : "Tidak dapat membuat signed URL."
-      );
+      setFeedback({
+        visible: true,
+        title: "Gagal Membuka Foto",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Tidak dapat membuat signed URL.",
+        tone: "danger",
+      });
     }
   };
 
-  const handleTandaiSelesai = async (sengketaId: string) => {
+  const handleSelesaikanSengketa = async (sengketaId: string) => {
     setProcessingId(sengketaId);
     try {
       const updated = await tandaiSengketaSelesaiAdmin(sengketaId);
@@ -140,306 +187,505 @@ export default function AdminDashboardScreen() {
           item.id === sengketaId ? { ...item, ...updated } : item
         )
       );
+      setFeedback({
+        visible: true,
+        title: "Sengketa Diselesaikan",
+        message: "Laporan sengketa telah ditandai selesai.",
+        tone: "success",
+      });
     } catch (err) {
-      Alert.alert(
-        "Gagal Memperbarui",
-        err instanceof Error ? err.message : "Tidak dapat menandai sengketa selesai."
-      );
+      setFeedback({
+        visible: true,
+        title: "Gagal Memperbarui",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Tidak dapat menyelesaikan sengketa.",
+        tone: "danger",
+      });
     } finally {
       setProcessingId(null);
     }
   };
 
   if (authLoading || !isAdmin) {
-    return <Loading pesan="Memverifikasi akses Admin..." />;
+    return (
+      <SafeAreaView style={adminStyles.safe} edges={["top"]}>
+        <Loading pesan="Memverifikasi hak akses Admin..." />
+      </SafeAreaView>
+    );
   }
 
-  const jumlahTerbuka = sengketaList.filter((s) => s.status === "Terbuka").length;
+  const laporanAktif = ringkasan.diproses + ringkasan.disetujui;
 
   return (
-    <SafeAreaView style={styles.screen} edges={["top"]}>
-      <View style={styles.header}>
-        <View style={styles.headerTopRow}>
-          <Logo variant="full" size="medium" />
-
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Pressable
-              onPress={() => router.push("/notifikasi" as any)}
-              hitSlop={8}
-              style={{
-                width: 38,
-                height: 38,
-                borderRadius: 19,
-                backgroundColor: colors.secondaryTint,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Ionicons
-                name="notifications-outline"
-                size={20}
-                color={colors.primary}
-              />
-              {unreadCount > 0 && (
-                <View
-                  style={{
-                    position: "absolute",
-                    top: 6,
-                    right: 6,
-                    width: 8,
-                    height: 8,
-                    borderRadius: 4,
-                    backgroundColor: colors.danger,
-                  }}
-                />
-              )}
-            </Pressable>
-
-            <Pressable
-              onPress={() => router.replace("/")}
-              style={{
-                backgroundColor: colors.surfaceSecondary,
-                paddingHorizontal: 12,
-                paddingVertical: 8,
-                borderRadius: 9999,
-              }}
-            >
-              <Text
-                style={{ fontSize: 12, fontWeight: "700", color: colors.textPrimary }}
-              >
-                Beranda
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-
-        <View style={{ marginTop: 10 }}>
-          <Text style={{ fontSize: 18, fontWeight: "800", color: colors.textPrimary }}>
-            Inbox Sengketa Klaim
-          </Text>
-          <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
-            Laporan dari pemilik asli yang barangnya diklaim pihak lain ({jumlahTerbuka} terbuka).
-          </Text>
-        </View>
+    <SafeAreaView style={adminStyles.safe} edges={["top"]}>
+      {/* Header */}
+      <View style={adminStyles.header}>
+        <Text style={adminStyles.title}>Dashboard Admin</Text>
+        <Pressable
+          onPress={() => router.push("/notifikasi" as any)}
+          style={adminStyles.bellBtn}
+          hitSlop={8}
+        >
+          <Ionicons
+            name="notifications-outline"
+            size={20}
+            color={colors.textPrimary}
+          />
+          {unreadCount > 0 ? <View style={adminStyles.unreadDot} /> : null}
+        </Pressable>
       </View>
 
       {loading ? (
-        <Loading pesan="Memuat laporan sengketa..." />
+        <View style={{ flex: 1 }}>
+          <Loading pesan="Memuat ringkasan Admin..." />
+        </View>
       ) : error ? (
-        <ErrorMessage pesan={error} onUlangi={() => muatData(false)} />
+        <View style={{ flex: 1 }}>
+          <ErrorMessage pesan={error} onUlangi={() => muatDashboard(false)} />
+        </View>
       ) : (
-        <FlatList
-          data={sengketaList}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={{ padding: 16, gap: 12 }}
+        <ScrollView
+          contentContainerStyle={adminStyles.scroll}
+          showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              onRefresh={() => muatData(true)}
+              onRefresh={() => muatDashboard(true)}
               colors={[colors.primary]}
+              tintColor={colors.primary}
             />
           }
-          ListEmptyComponent={
-            <View style={{ padding: 32, alignItems: "center", gap: 8 }}>
-              <Ionicons
-                name="shield-checkmark-outline"
-                size={42}
-                color={colors.textMuted}
-              />
-              <Text style={{ fontSize: 14, fontWeight: "700", color: colors.textPrimary }}>
-                Belum Ada Laporan Sengketa
-              </Text>
-              <Text
-                style={{
-                  fontSize: 12,
-                  color: colors.textSecondary,
-                  textAlign: "center",
-                }}
-              >
-                Admin hanya menerima laporan jika ada pemilik asli yang barangnya diklaim orang lain.
-              </Text>
+        >
+          {/* 1. Dark Summary Card (Sesuai 16_admin_dashboard.png) */}
+          <View style={adminStyles.heroCard}>
+            <View style={adminStyles.adminBadge}>
+              <Text style={adminStyles.adminBadgeText}>ADMIN</Text>
             </View>
-          }
-          renderItem={({ item }) => {
-            const isSelesai = item.status === "Selesai";
-            return (
-              <View
-                style={{
-                  backgroundColor: colors.surface,
-                  borderRadius: 16,
-                  padding: 14,
-                  borderWidth: 1,
-                  borderColor: colors.borderLight,
-                  gap: 8,
-                }}
+            <Text style={adminStyles.heroTitle}>Ringkasan laporan</Text>
+            <Text style={adminStyles.heroSub}>
+              Kelola laporan barang dan aktivitas pengguna kampus.
+            </Text>
+          </View>
+
+          {/* 2. 2x2 KPI Grid */}
+          <View style={adminStyles.kpiGrid}>
+            <Pressable
+              style={adminStyles.kpiCard}
+              onPress={() => router.push("/admin/laporan" as any)}
+            >
+              <Ionicons name="flag-outline" size={18} color={colors.primary} />
+              <Text style={adminStyles.kpiValue}>
+                {ringkasan.total.toLocaleString("id-ID")}
+              </Text>
+              <Text style={adminStyles.kpiLabel}>Total laporan</Text>
+            </Pressable>
+
+            <Pressable
+              style={adminStyles.kpiCard}
+              onPress={() =>
+                router.push({
+                  pathname: "/admin/laporan" as any,
+                  params: { filter: "Review" },
+                })
+              }
+            >
+              <Ionicons name="time-outline" size={18} color="#D97706" />
+              <Text style={adminStyles.kpiValue}>
+                {ringkasan.menunggu.toLocaleString("id-ID")}
+              </Text>
+              <Text style={adminStyles.kpiLabel}>Menunggu review</Text>
+            </Pressable>
+
+            <Pressable
+              style={adminStyles.kpiCard}
+              onPress={() =>
+                router.push({
+                  pathname: "/admin/laporan" as any,
+                  params: { filter: "Aktif" },
+                })
+              }
+            >
+              <Ionicons name="checkmark-outline" size={18} color="#059669" />
+              <Text style={adminStyles.kpiValue}>
+                {laporanAktif.toLocaleString("id-ID")}
+              </Text>
+              <Text style={adminStyles.kpiLabel}>Laporan aktif</Text>
+            </Pressable>
+
+            <Pressable
+              style={adminStyles.kpiCard}
+              onPress={() => router.push("/admin/pengguna" as any)}
+            >
+              <Ionicons name="people-outline" size={18} color={colors.primary} />
+              <Text style={adminStyles.kpiValue}>
+                {userCount.toLocaleString("id-ID")}
+              </Text>
+              <Text style={adminStyles.kpiLabel}>Pengguna terdaftar</Text>
+            </Pressable>
+          </View>
+
+          {/* 3. Perlu Ditinjau */}
+          <View style={adminStyles.sectionRow}>
+            <Text style={adminStyles.sectionTitle}>Perlu ditinjau</Text>
+            <Pressable
+              onPress={() => router.push("/admin/laporan" as any)}
+              hitSlop={8}
+            >
+              <Text style={adminStyles.seeAll}>Lihat semua</Text>
+            </Pressable>
+          </View>
+
+          {pendingReports.length === 0 ? (
+            <View style={adminStyles.emptyCard}>
+              <Ionicons
+                name="checkmark-done-circle-outline"
+                size={26}
+                color="#059669"
+              />
+              <Text style={adminStyles.emptyTitle}>Semua Laporan Sudah Ditinjau</Text>
+            </View>
+          ) : (
+            pendingReports.map((item) => (
+              <Pressable
+                key={item.id}
+                onPress={() =>
+                  router.push({ pathname: "/barang/[id]", params: { id: item.id } })
+                }
+                style={adminStyles.reviewCard}
               >
-                <View
-                  style={{
-                    flexDirection: "row",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                  }}
-                >
-                  <Text
-                    style={{
-                      fontSize: 15,
-                      fontWeight: "800",
-                      color: colors.textPrimary,
-                      flex: 1,
-                    }}
-                  >
-                    {item.barang?.nama || "Barang"}
-                  </Text>
-                  <View
-                    style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 4,
-                      borderRadius: 9999,
-                      backgroundColor: isSelesai ? "#ECFDF5" : "#FEF2F2",
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        fontWeight: "800",
-                        color: isSelesai ? "#059669" : "#DC2626",
-                      }}
-                    >
-                      {item.status}
-                    </Text>
-                  </View>
+                <View style={adminStyles.thumbWrap}>
+                  <CachedBarangImage
+                    uri={getGambarBarangAman(item)}
+                    label={item.nama}
+                    style={adminStyles.thumb}
+                  />
                 </View>
-
-                <Text style={{ fontSize: 13, color: colors.textPrimary }}>
-                  Alasan: {item.alasan}
-                </Text>
-
-                {!!item.kontak_pelapor_sengketa && (
-                  <Text style={{ fontSize: 12, color: colors.textSecondary }}>
-                    Kontak Pelapor Sengketa: {item.kontak_pelapor_sengketa}
+                <View style={{ flex: 1 }}>
+                  <View style={adminStyles.reviewBadge}>
+                    <Text style={adminStyles.reviewBadgeText}>REVIEW</Text>
+                  </View>
+                  <Text style={adminStyles.cardTitle} numberOfLines={1}>
+                    {item.nama}
                   </Text>
-                )}
-
-                {!!item.barang?.kontak && (
-                  <Text style={{ fontSize: 12, color: colors.textSecondary }}>
-                    Kontak Penemu/Pos: {item.barang.kontak}
+                  <Text style={adminStyles.cardMeta} numberOfLines={1}>
+                    {item.lokasi} • {item.kategori}
                   </Text>
-                )}
+                </View>
+                <Ionicons
+                  name="chevron-forward"
+                  size={18}
+                  color={colors.textMuted}
+                />
+              </Pressable>
+            ))
+          )}
 
-                <View style={{ flexDirection: "row", gap: 8, marginTop: 4 }}>
-                  <Pressable
-                    onPress={() =>
-                      handleLihatBuktiWajah(item.barang?.foto_serah_terima_path)
-                    }
-                    style={{
-                      flex: 1,
-                      paddingVertical: 10,
-                      borderRadius: 10,
-                      borderWidth: 1,
-                      borderColor: colors.primary,
-                      alignItems: "center",
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontWeight: "800",
-                        color: colors.primary,
-                      }}
-                    >
-                      Lihat Foto Pengklaim
-                    </Text>
-                  </Pressable>
-
-                  {!isSelesai && (
-                    <Pressable
-                      onPress={() => handleTandaiSelesai(item.id)}
-                      disabled={processingId === item.id}
-                      style={{
-                        flex: 1,
-                        paddingVertical: 10,
-                        borderRadius: 10,
-                        backgroundColor: "#059669",
-                        alignItems: "center",
-                      }}
-                    >
-                      {processingId === item.id ? (
-                        <ActivityIndicator color="#FFFFFF" size="small" />
-                      ) : (
+          {/* 4. Sengketa Klaim */}
+          {sengketaList.length > 0 ? (
+            <View style={{ marginTop: 14 }}>
+              <Text style={[adminStyles.sectionTitle, { marginBottom: 10 }]}>
+                Sengketa Klaim ({sengketaList.length})
+              </Text>
+              {sengketaList.map((item) => {
+                const terbuka = item.status === "Terbuka";
+                return (
+                  <View key={item.id} style={adminStyles.disputeCard}>
+                    <View style={adminStyles.disputeTop}>
+                      <Text style={adminStyles.cardTitle} numberOfLines={1}>
+                        {item.barang?.nama || "Laporan Barang"}
+                      </Text>
+                      <View
+                        style={[
+                          adminStyles.disputeBadge,
+                          {
+                            backgroundColor: terbuka ? "#FEF2F2" : "#ECFDF5",
+                          },
+                        ]}
+                      >
                         <Text
                           style={{
-                            fontSize: 12,
+                            fontSize: 10,
                             fontWeight: "800",
-                            color: "#FFFFFF",
+                            color: terbuka ? "#DC2626" : "#059669",
                           }}
                         >
-                          Tandai Selesai
+                          {item.status.toUpperCase()}
                         </Text>
-                      )}
-                    </Pressable>
-                  )}
-                </View>
-              </View>
-            );
-          }}
-        />
+                      </View>
+                    </View>
+                    <Text style={adminStyles.disputeBody}>{item.alasan}</Text>
+                    <View style={{ flexDirection: "row", gap: 8, marginTop: 10 }}>
+                      {item.klaim_disetujui?.foto_wajah_path ? (
+                        <Pressable
+                          onPress={() =>
+                            handleLihatFotoWajah(
+                              item.klaim_disetujui?.foto_wajah_path
+                            )
+                          }
+                          style={adminStyles.smallSecondaryBtn}
+                        >
+                          <Text style={adminStyles.smallSecondaryText}>
+                            Foto Penerima
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {terbuka ? (
+                        <Pressable
+                          onPress={() => handleSelesaikanSengketa(item.id)}
+                          disabled={processingId === item.id}
+                          style={adminStyles.smallPrimaryBtn}
+                        >
+                          {processingId === item.id ? (
+                            <ActivityIndicator size="small" color="#FFFFFF" />
+                          ) : (
+                            <Text style={adminStyles.smallPrimaryText}>
+                              Tandai Selesai
+                            </Text>
+                          )}
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
+        </ScrollView>
       )}
 
+      <AdminBottomNav active="dashboard" />
+
+      {/* Modal Signed Foto Penerima */}
       <Modal
         visible={showFotoModal}
         transparent
         animationType="fade"
-        onRequestClose={() => setShowFotoModal(false)}
+        onRequestClose={() => {
+          setShowFotoModal(false);
+          setSignedFotoUrl(null);
+        }}
       >
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: "rgba(0,0,0,0.85)",
-            justifyContent: "center",
-            padding: 16,
-          }}
-        >
-          <View
-            style={{
-              backgroundColor: colors.surface,
-              borderRadius: 18,
-              padding: 14,
-              gap: 10,
-            }}
-          >
-            <View
-              style={{
-                flexDirection: "row",
-                justifyContent: "space-between",
-                alignItems: "center",
-              }}
-            >
-              <Text
-                style={{ fontSize: 14, fontWeight: "800", color: colors.textPrimary }}
+        <View style={adminStyles.modalOverlay}>
+          <View style={adminStyles.modalCard}>
+            <View style={adminStyles.modalHeader}>
+              <Text style={adminStyles.modalTitle}>Foto Penerima Barang</Text>
+              <Pressable
+                onPress={() => {
+                  setShowFotoModal(false);
+                  setSignedFotoUrl(null);
+                }}
               >
-                Bukti Foto Wajah Pengklaim (Privat)
-              </Text>
-              <Pressable onPress={() => setShowFotoModal(false)} hitSlop={8}>
                 <Ionicons name="close" size={22} color={colors.textPrimary} />
               </Pressable>
             </View>
-            {signedFotoUrl && (
+            {signedFotoUrl ? (
               <CachedBarangImage
                 uri={signedFotoUrl}
-                label="Bukti Serah-Terima"
                 cachePolicy="none"
                 contentFit="contain"
                 style={{
                   width: "100%",
-                  height: 320,
+                  height: 300,
                   borderRadius: 12,
-                  backgroundColor: "#000",
+                  backgroundColor: "#000000",
                 }}
               />
-            )}
+            ) : null}
           </View>
         </View>
       </Modal>
+
+      <AppModal
+        visible={feedback.visible}
+        onClose={() => setFeedback((p) => ({ ...p, visible: false }))}
+        title={feedback.title}
+        message={feedback.message}
+        tone={feedback.tone}
+      />
     </SafeAreaView>
   );
 }
+
+const adminStyles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: colors.background },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 12,
+  },
+  title: { fontSize: 21, fontWeight: "900", color: colors.textPrimary },
+  bellBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    alignItems: "center",
+    justifyContent: "center",
+    position: "relative",
+  },
+  unreadDot: {
+    position: "absolute",
+    top: 9,
+    right: 9,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.primary,
+  },
+  scroll: { paddingHorizontal: 16, paddingBottom: 28 },
+  heroCard: {
+    backgroundColor: colors.darkHero,
+    borderRadius: 22,
+    padding: 18,
+    marginBottom: 14,
+  },
+  adminBadge: {
+    alignSelf: "flex-start",
+    backgroundColor: colors.secondaryTint,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 9999,
+    marginBottom: 8,
+  },
+  adminBadgeText: {
+    fontSize: 10,
+    fontWeight: "900",
+    color: colors.primary,
+    letterSpacing: 0.5,
+  },
+  heroTitle: { fontSize: 20, fontWeight: "900", color: "#FFFFFF" },
+  heroSub: {
+    fontSize: 12.5,
+    color: "rgba(255,255,255,0.72)",
+    marginTop: 4,
+  },
+  kpiGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    rowGap: 10,
+    marginBottom: 18,
+  },
+  kpiCard: {
+    width: "48.5%",
+    backgroundColor: colors.surface,
+    borderRadius: 18,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    gap: 4,
+  },
+  kpiValue: { fontSize: 22, fontWeight: "900", color: colors.textPrimary, marginTop: 4 },
+  kpiLabel: { fontSize: 12, color: colors.textSecondary, fontWeight: "600" },
+  sectionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 10,
+  },
+  sectionTitle: { fontSize: 16, fontWeight: "900", color: colors.textPrimary },
+  seeAll: { fontSize: 12.5, fontWeight: "800", color: colors.primary },
+  emptyCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 16,
+    padding: 20,
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    gap: 6,
+  },
+  emptyTitle: { fontSize: 13.5, fontWeight: "800", color: colors.textPrimary },
+  reviewCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    backgroundColor: colors.surface,
+    borderRadius: 18,
+    padding: 12,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  thumbWrap: {
+    width: 60,
+    height: 60,
+    borderRadius: 12,
+    backgroundColor: colors.surfaceSecondary,
+    overflow: "hidden",
+  },
+  thumb: { width: "100%", height: "100%" },
+  reviewBadge: {
+    alignSelf: "flex-start",
+    backgroundColor: "#EFF6FF",
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 9999,
+    marginBottom: 4,
+  },
+  reviewBadgeText: { fontSize: 9.5, fontWeight: "800", color: "#2563EB" },
+  cardTitle: { fontSize: 14, fontWeight: "800", color: colors.textPrimary },
+  cardMeta: { fontSize: 12, color: colors.textSecondary, marginTop: 2 },
+  disputeCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  disputeTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  disputeBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 9999,
+  },
+  disputeBody: {
+    fontSize: 12.5,
+    color: colors.textSecondary,
+    marginTop: 6,
+  },
+  smallSecondaryBtn: {
+    backgroundColor: colors.secondaryTint,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 9999,
+  },
+  smallSecondaryText: { fontSize: 12, fontWeight: "800", color: colors.primary },
+  smallPrimaryBtn: {
+    backgroundColor: colors.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 9999,
+  },
+  smallPrimaryText: { fontSize: 12, fontWeight: "800", color: "#FFFFFF" },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(17,24,39,0.65)",
+    justifyContent: "center",
+    padding: 18,
+  },
+  modalCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 20,
+    padding: 16,
+    gap: 12,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  modalTitle: { fontSize: 16, fontWeight: "800", color: colors.textPrimary },
+});

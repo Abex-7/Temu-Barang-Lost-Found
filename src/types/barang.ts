@@ -1,4 +1,4 @@
-// Tipe untuk status barang: hanya boleh salah satu dari dua nilai ini (union type)
+// [UAP - Modul 1] Type, Union Type & Interface Data Barang
 export type StatusBarang = "Ditemukan" | "Dicari";
 
 // Status verifikasi laporan oleh Admin di backend Supabase

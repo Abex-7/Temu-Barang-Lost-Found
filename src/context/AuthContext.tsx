@@ -1,13 +1,13 @@
-import React, {
+import { Session, User } from "@supabase/supabase-js";
+import {
   createContext,
+  ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useState,
-  useCallback,
-  ReactNode,
 } from "react";
-import { Session, User } from "@supabase/supabase-js";
-import { supabase, isSupabaseConfigured } from "../lib/supabase";
+import { isSupabaseConfigured, supabase } from "../lib/supabase";
 import { UserProfile, UserRole } from "../types/barang";
 
 interface AuthContextType {
@@ -42,8 +42,9 @@ export const useAuth = () => useContext(AuthContext);
  * Mengambil profil & role terverifikasi dari tabel public.profiles di Supabase.
  * Role TIDAK PERNAH diambil dari email frontend atau user_metadata yang bisa dimanipulasi.
  */
+// [Modul 4] Verifikasi Role Backend dari tabel public.profiles
 async function fetchVerifiedProfile(
-  userId: string
+  userId: string,
 ): Promise<{ profile: UserProfile | null; error: string | null }> {
   if (!isSupabaseConfigured || !userId) {
     return { profile: null, error: null };
@@ -61,7 +62,10 @@ async function fetchVerifiedProfile(
     }
 
     if (!data) {
-      return { profile: null, error: "Baris profil tidak ditemukan di public.profiles." };
+      return {
+        profile: null,
+        error: "Baris profil tidak ditemukan di public.profiles.",
+      };
     }
 
     const verifiedRole: UserRole = data.role === "admin" ? "admin" : "user";
@@ -78,7 +82,8 @@ async function fetchVerifiedProfile(
   } catch (err) {
     return {
       profile: null,
-      error: err instanceof Error ? err.message : "Gagal membaca tabel profiles.",
+      error:
+        err instanceof Error ? err.message : "Gagal membaca tabel profiles.",
     };
   }
 }
@@ -91,38 +96,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profileError, setProfileError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
-  const loadRoleForUser = useCallback(async (currentUser: User | null): Promise<UserRole> => {
-    if (!currentUser) {
-      setProfile(null);
+  const loadRoleForUser = useCallback(
+    async (currentUser: User | null): Promise<UserRole> => {
+      if (!currentUser) {
+        setProfile(null);
+        setRole("user");
+        setProfileError(null);
+        return "user";
+      }
+
+      const { profile: verifiedProfile, error } = await fetchVerifiedProfile(
+        currentUser.id,
+      );
+      if (verifiedProfile) {
+        setProfile(verifiedProfile);
+        setRole(verifiedProfile.role);
+        setProfileError(null);
+        return verifiedProfile.role;
+      }
+
+      setProfileError(error);
+      // Fallback aman: jika tabel profiles belum dimigrasi atau baris belum ada, selalu default ke 'user'
+      setProfile({
+        id: currentUser.id,
+        email: currentUser.email ?? null,
+        nama:
+          (currentUser.user_metadata?.callsign as string) ||
+          (currentUser.user_metadata?.nama as string) ||
+          null,
+        role: "user",
+      });
       setRole("user");
-      setProfileError(null);
       return "user";
-    }
-
-    const { profile: verifiedProfile, error } = await fetchVerifiedProfile(
-      currentUser.id
-    );
-    if (verifiedProfile) {
-      setProfile(verifiedProfile);
-      setRole(verifiedProfile.role);
-      setProfileError(null);
-      return verifiedProfile.role;
-    }
-
-    setProfileError(error);
-    // Fallback aman: jika tabel profiles belum dimigrasi atau baris belum ada, selalu default ke 'user'
-    setProfile({
-      id: currentUser.id,
-      email: currentUser.email ?? null,
-      nama:
-        (currentUser.user_metadata?.callsign as string) ||
-        (currentUser.user_metadata?.nama as string) ||
-        null,
-      role: "user",
-    });
-    setRole("user");
-    return "user";
-  }, []);
+    },
+    [],
+  );
 
   const refreshProfile = useCallback(async (): Promise<UserRole> => {
     return loadRoleForUser(user);
